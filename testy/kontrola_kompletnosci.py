@@ -3,7 +3,7 @@
 Przegląd Astry (1.12.2026) i pomiar na t.j. ustawy o finansach publicznych (392 artykuły)
 pokazały, że kontrola przepuszczała odczyt z uciętą końcówką (377/377), bez liczby
 (236/351), z liczbą bez ostatniej cyfry (211/383) i z „1,5” zamiast „15” (5/5), a „5” mogło
-przejść jako „50” (cyfry doklejone do liczby brane za odnośnik). Ten test trzyma te klasy
+zostać przyjęte dla „50” w warstwie (końcowa cyfra warstwy brana za odnośnik). Ten test trzyma te klasy
 na warstwie fikcyjnej (pozycja 999). Nie wymaga eli2md.
 
     python testy/kontrola_kompletnosci.py
@@ -209,6 +209,33 @@ sprawdz(not przypadek(W, "", "Art. 1. Limit wynosi sto złotych. Ponadto nie wyp
 W = "Art. 1. Wynagrodzenie wypłaca się co miesiąc w wysoko-\nści ustalonej w umowie."
 sprawdz(przypadek(W, "", "Art. 1. Wynagrodzenie wypłaca się co miesiąc w wysokości ustalonej w umowie."),
         "wyraz złamany łącznikiem na końcu wiersza nadal przechodzi")
+
+# bramka 15.12 (runda 3): zgubione OSTATNIE słowo nie korzysta z etykiety następnej jednostki
+W = ("Art. 1. Stosuje się wariant a.\n"
+     "Art. 2. Warunki: wniosek składa się w formie pisemnej w terminie ustawowym.\na)")
+sprawdz(przypadek(W, "", "Art. 1. Stosuje się wariant a.", kontekst=KT, koniec=False),
+        "bramka r3/1: wierny odczyt przechodzi")
+sprawdz(not przypadek(W, "", "Art. 1. Stosuje się wariant.", kontekst=KT, koniec=False),
+        "bramka r3/1: zgubione ostatnie „a” nie jest pokryte etykietą „a)” art. 2 → odmowa")
+# trzy takie same daty w treści to treść, nie stopka
+W = ("Art. 1. Termin pierwszy:\n2026-12-31\nTermin drugi:\n2026-12-31\nTermin trzeci:\n2026-12-31\n"
+     "Terminy nie ulegają przedłużeniu.")
+sprawdz(not przypadek(W, "", "Art. 1. Termin pierwszy: Termin drugi: Termin trzeci: Terminy nie ulegają przedłużeniu."),
+        "bramka r3/2: trzy daty w treści nie są stopką → odmowa")
+# stopka na dole stron (data, potem koniec strony) jest wyjaśniona
+W = ("Art. 1. Pierwsze zdanie przepisu\n\n2015-01-07\n\fdrugie zdanie przepisu\n\n2015-01-07\n\f"
+     "trzecie zdanie przepisu.\n\n2015-01-07\n")
+sprawdz(przypadek(W, "", "Art. 1. Pierwsze zdanie przepisu drugie zdanie przepisu trzecie zdanie przepisu."),
+        "stopka z datą na dole każdej strony nie blokuje wiernego odczytu")
+# parser nowelizacji: wyliczenie artykułów
+from legal_cite.na_dzien import _wymienia  # noqa: E402
+sprawdz(_wymienia("w art. 1 i 2 wyrazy „30 dni” zastępuje się wyrazami „60 dni”", "2")
+        and _wymienia("art. 5, 7–9 oraz 12a otrzymują brzmienie", "8")
+        and not _wymienia("w art. 20 i 21 wyrazy", "2"),
+        "bramka r3/3: „art. 1 i 2” wymienia art. 2; „art. 20 i 21” nie wymienia art. 2")
+sprawdz(kp("kwota − 5 zł") != kp("kwota 5 zł"), "klucz porównania: minus z odstępem zostaje")
+sprawdz(kp("art. 6¹ ust. 1") == kp("art. 6[1] ust. 1") and kp("art. 6¹") != kp("art. 61"),
+        "klucz porównania: „6¹” = „6[1]”, ale ≠ „61”")
 
 try:
     pdf_tj.wiernosc_pdftotext(jednostka(A1), raw, maska, znaczniki=bytearray(3))

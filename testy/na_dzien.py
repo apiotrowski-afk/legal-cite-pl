@@ -57,7 +57,7 @@ PRZYPADKI = [
      ("nieustalone",) + USTAL[len(POTW):]),
     # Astra (2026-11-12): kolejny t.j. (07.08.2020) drukuje art. 560² z wyprzedzeniem — nowela ogłoszona
     # 30.04.2020 wchodzi 30.11.2020; wcześniej „potwierdzone_kolejny_tj” dla przepisu, którego jeszcze nie było
-    # artykuł dodany nowelą z 30.11.2020, ale przed 30.07.2020 weszły w życie nowele nieprzeczytane,
+    # artykuł dodany nowelizacją wchodzącą w życie 30.11.2020 (Dz.U. 2020 poz. 956), ale przed 30.07.2020 weszły w życie nowele nieprzeczytane,
     # które mogły go dodać wcześniej — „nieustalone”, bez „nie istniał” (przegląd Astry, 6.12.2026)
     ("art. 560² KPC", "2020-07-30", ["nie ma"], ["przeciwdziałaniu przemocy", "nie istniał"], ("nieustalone",)),
     ("art. 560² KPC", "2020-12-01", ["przeciwdziałaniu przemocy"], ["nie istniał"], USTAL),

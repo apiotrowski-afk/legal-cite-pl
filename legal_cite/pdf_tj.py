@@ -194,8 +194,12 @@ def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
         if m.group("stopka"):
             t = tokeny(m.group(0))
             out += t
-            # stopka powtarza się na stronach; pojedyncza data w wierszu może być treścią
-            znaczniki += bytes([STOPKA if daty[m.group(0)] >= 3 else 0]) * len(t)
+            # stopka: data powtarzająca się na stronach i stojąca na samym dole strony (za nią
+            # tylko koniec strony \f albo koniec tekstu); sama częstość nie wystarcza — trzy
+            # takie same daty w treści artykułu to treść (Astra 15.12)
+            dol = raw[m.end():m.end() + 40].lstrip(" \t\n")
+            stopka = daty[m.group(0)] >= 3 and (dol.startswith("\f") or not dol)
+            znaczniki += bytes([STOPKA if stopka else 0]) * len(t)
         else:
             out.append(m.group(0))
             znaczniki.append(ODN if m.group("odn") else ETYK if m.group("etyk") else WIERSZ)
@@ -572,16 +576,14 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
     znaczniki — znaczniki warstwy (_tokeny_warstwy): liczba z doklejonym odnośnikiem
     musi mieć w warstwie znacznik ODN.
     pominiete — gdy podana, dostaje (indeks w md_tok, słowo) słów opcjonalnych, których nie
-    dopasowano. granica + slad — slad["raw"] dostaje pozycję warstwy, na której kończy się
-    dopasowanie md_tok[:granica] (koniec jednostki przed kontekstem), a slad["doklejone"]
-    — pozycje liczb z doklejonym odnośnikiem (każda zużywa jeden zapas odnośników)."""
+    dopasowano. granica + slad — slad["kontekst"] dostaje pozycję pierwszego słowa warstwy
+    dopasowanego do md_tok[granica:] (kontekstu za jednostką), a slad["doklejone"] —
+    pozycje liczb z doklejonym odnośnikiem (każda zużywa jeden zapas odnośników)."""
     i, j = start, 0
     pozycje: list[int] = []
     pierwsza = -1
     n_md, n_raw = len(md_tok), len(raw_tok)
     while j < n_md:
-        if slad is not None and granica is not None and j >= granica and "raw" not in slad:
-            slad["raw"] = i
         t = md_tok[j]
         opcjonalne = t.startswith(OPC)
         t = t.lstrip(OPC)
@@ -646,13 +648,13 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
             return None
         if pierwsza < 0:
             pierwsza = k
+        if slad is not None and granica is not None and j >= granica and "kontekst" not in slad:
+            slad["kontekst"] = k
         pozycje.append(k)
         i, skok = trafiony
         j += skok
     if pierwsza < 0:
         return None
-    if slad is not None and "raw" not in slad:
-        slad["raw"] = i
     return pierwsza, i, pozycje
 
 
@@ -872,7 +874,16 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
             najlepszy = najlepszy or WynikWiernosci(False, powod)
             continue
         pierwsza, za, pozycje = wynik
-        granica = slad.get("raw", za)   # koniec jednostki w warstwie; dalej kontekst
+        # Zakres jednostki sięga do PIERWSZEGO słowa dopasowanego do kontekstu, nie do końca
+        # dopasowania odczytu: słowa uciętej końcówki leżą właśnie w tej luce i nie mogą
+        # korzystać z etykiet następnej jednostki (Astra 15.12: zgubione ostatnie „a”
+        # tłumaczone przez „a)” art. 2).
+        granica = slad.get("kontekst", za)
+        # bez kontekstu (ostatnia jednostka): odnośnik doklejony do ostatniego słowa
+        # („…ogłoszenia¹³⁾”) należy jeszcze do jednostki
+        if "kontekst" not in slad and granica < len(raw_tok) and znaczniki is not None \
+                and znaczniki[granica] == ODN:
+            granica += 1
         if jedn.koniec_dokumentu:       # za jednostką nic już nie ma: reszta warstwy też się liczy
             za = len(raw_tok)
         uzyte = set(pozycje)
@@ -888,10 +899,8 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
                     collections.Counter(t for j, t in pominiete if j >= n_md))
         odnosniki = [len(jedn.odnosniki), len(jedn.odnosniki_za)]
         # przypis wydrukowany w zakresie, którego numer nie stoi tuż przed treścią: jeden zapas
-        # słowo tuż na granicy (odnośnik doklejony do ostatniego słowa jednostki:
-        # „(uchylony)⁵⁴⁾”) rozliczamy po stronie jednostki
-        def strona(p: int) -> int:
-            return int(p > granica or (p == granica and (znaczniki is None or znaczniki[p] != ODN)))
+        def strona(p: int) -> int:     # 0 — jednostka (z luką przed kontekstem), 1 — kontekst
+            return int(p >= granica)
 
         for p in range(pierwsza, za):
             if wyjasnione[p] == POCZATEK_PRZYPISU:
@@ -1145,7 +1154,7 @@ def porownaj_z_html(jedn: Jednostka, html_teksty: list[str]) -> str:
 
 
 # wyrażenie liczbowe z tym, co zmienia jego wartość: znak, separator dziesiętny, ułamek, %/‰
-_LICZBA_RE = re.compile(r"(?:(?<![\w.,])[-−](?=\d))?\d+(?:[.,/]\d+)*(?:[ \u00a0]?[%‰])?")
+_LICZBA_RE = re.compile(r"(?:(?<![\w.,])[-−][ \u00a0]?(?=\d))?\d+(?:[.,/]\d+)*(?:[ \u00a0]?[%‰])?")
 
 
 def klucz_porownania(s: str) -> str:
@@ -1158,7 +1167,10 @@ def klucz_porownania(s: str) -> str:
         if out and _styk_cyfr(out[-1], t):
             out.append(" ")
         out.append(t)
+    # indeksy górne i zapis „6[1]” jak w tokeny(): „art. 6¹” = „art. 6[1]” = „art. 6 1”
     bez_odn = _NOTKA_RE.sub(" ", _PRZYPIS_RE.sub(" ", s))
+    bez_odn = re.sub(r"\[(\d+[a-z]*)\]", r" \1", bez_odn)
+    bez_odn = unicodedata.normalize("NFKC", _rozdziel_indeksy(bez_odn)).replace(OPC, " ")
     liczby = [re.sub(r"[ \u00a0]", "", m.group(0)).replace("−", "-") for m in _LICZBA_RE.finditer(bez_odn)]
     return "".join(out) + "#" + "|".join(liczby)
 

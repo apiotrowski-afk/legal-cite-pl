@@ -67,6 +67,7 @@ MUTACJE = {
 
 async def main(idenci: list[str]) -> int:
     przepuszczone_razem = 0
+    zle = []                  # akty, w których test niczego nie sprawdził
     for ident in idenci:
         od = await pdf_tj.odczyt(ident)
         wierne = collections.Counter()
@@ -85,11 +86,19 @@ async def main(idenci: list[str]) -> int:
                 ok = od.wiernosc(dataclasses.replace(j, pelny=p, tekst=p)).ok
                 wyniki[nazwa]["PRZEPUSZCZONA" if ok else "odrzucona"] += 1
         print(f"{ident}: wierny odczyt {dict(wierne)}; niezaliczone: {niezaliczone[:20]}")
+        # zero przepuszczonych mutacji nic nie znaczy, gdy kontrola odrzuca wszystko albo
+        # żadna mutacja nie została wykonana (przegląd Astry 15.12)
+        wykonane = sum(sum(c.values()) for c in wyniki.values())
+        if not od.jednostki or wierne["zaliczone"] < 0.9 * len(od.jednostki) or not wykonane:
+            zle.append(f"{ident}: jednostek {len(od.jednostki)}, zaliczonych {wierne['zaliczone']}, "
+                       f"mutacji {wykonane}")
         for nazwa, c in wyniki.items():
             przepuszczone_razem += c["PRZEPUSZCZONA"]
             print(f"   {nazwa:14s} przepuszczona {c['PRZEPUSZCZONA']:5d} / {sum(c.values()):5d}")
     print(f"\nprzepuszczone mutacje razem: {przepuszczone_razem}")
-    return 1 if przepuszczone_razem else 0
+    for z in zle:
+        print(f"BRAK POMIARU — {z} (mniej niż 90% zaliczonych wiernych odczytów albo zero mutacji)")
+    return 1 if przepuszczone_razem or zle else 0
 
 
 if __name__ == "__main__":

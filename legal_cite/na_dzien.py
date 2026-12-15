@@ -247,16 +247,34 @@ def _numer(art: str) -> str | None:
             rf'(?![\d\w\[{_SUP}])')
 
 
+# wyliczenie artykułów po „art.”/„art. art.”: „art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 6¹ i 6²”
+_NR_ART = r'\d+[a-z]{0,3}(?:\s?[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[\d+[a-z]*\])?'
+_WYLICZENIE_ART_RE = re.compile(
+    rf'(?<![\w.])art\.\s*(?:art\.\s*)?({_NR_ART}(?:\s*(?:,|\bi\b|\boraz\b|\blub\b|[–-])\s*{_NR_ART})*)', re.I)
+
+
 def _wymienia(segment: str, art: str) -> bool:
+    """Czy nowelizacja wymienia artykuł: „art. 118”, zakres „art. 12–15” albo wyliczenie
+    „w art. 1 i 2”, „art. 5, 7–9 oraz 12a” (wyliczenia nie było — przegląd Astry 15.12:
+    „art. 1 i 2” dawało dla art. 2 „nie wymienia”, a to wykluczało A → B → A)."""
     numer = _numer(art)
     if not numer:
         return False
     if re.search(rf'(?<![\w.])art\.\s*{numer}', segment, re.I):
         return True
-    if not re.fullmatch(r'\d+', art):
-        return False
-    n = int(art)
-    return any(int(a) <= n <= int(b) for a, b in re.findall(r'art\.\s*(\d+)\s*[–-]\s*(\d+)', segment))
+    calkowity = int(art) if re.fullmatch(r'\d+', art) else None
+    for m in _WYLICZENIE_ART_RE.finditer(segment):
+        czesci = re.split(r'\s*(,|\bi\b|\boraz\b|\blub\b|[–-])\s*', m.group(1))
+        pozycje, separatory = czesci[0::2], czesci[1::2]
+        for i, poz in enumerate(pozycje):
+            if re.fullmatch(rf'(?:{numer})\s*', poz.strip() + " ") or re.fullmatch(numer, poz.strip()):
+                return True
+            # zakres „7–9”: artykuł bez litery między granicami
+            if (i > 0 and separatory[i - 1] in "–-" and calkowity is not None
+                    and pozycje[i - 1].isdigit() and poz.isdigit()
+                    and int(pozycje[i - 1]) <= calkowity <= int(poz)):
+                return True
+    return False
 
 
 def _uchyla(segment: str, art: str, rozdzial: str | None) -> bool:
@@ -906,7 +924,10 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                    f"{zapowiedziane_uchylenie['data']:%d.%m.%Y}." if zapowiedziane_uchylenie else "")
                 + f"\n\n[dla modelu] na_dzien={dzien.isoformat()}; ustalenie={kod}; "
                 + (f"uchylenie_od={zapowiedziane_uchylenie['data'].isoformat()}; " if zapowiedziane_uchylenie else "")
-                + (f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”"
+                + (f"cytuj_jako=„{ref} {nazwa} w brzmieniu sprzed uchylenia, {_zrodlo(wpis)}” "
+                   f"(w dniu {dzien:%d.%m.%Y} artykuł nie obowiązuje)"
+                   if kod == "ustalone_uchylony" else
+                   f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”"
                    if pewne else
                    # nieustalone: brzmienie konkretnego tekstu jednolitego, nie przypisane dniowi
                    f"cytuj_jako=„{ref} {nazwa}, {_zrodlo(wpis)}” (brzmienie tego tekstu, NIE "

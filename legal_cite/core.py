@@ -1350,6 +1350,11 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
                 nieznane = True
             elif data <= dzis:
                 wybor = i
+    # kilka całych brzmień, a przy którymś nieczytelna data: nie wiadomo, które obowiązuje —
+    # odmowa zamiast pierwszego brzmienia z ostrzeżeniem (przegląd Astry 15.12)
+    if nieznane:
+        raise Niejednoznaczne(f"art. {klucz}: {len(trafienia)} brzmienia, przy co najmniej jednym "
+                              "nieczytelna data wejścia w życie")
     tekst, data_wyboru = trafienia[wybor]
     przyszle = _przyszle_jedn.get((key, klucz, wybor))
     if przyszle:
@@ -1380,9 +1385,6 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
         if przyszle:
             tekst += (" Kolejne wchodzi w życie "
                       + ", ".join(f"{d:%d.%m.%Y}" for d in sorted(przyszle)) + ".")
-        if nieznane:
-            tekst += (" Przy co najmniej jednym brzmieniu nie udało się odczytać daty "
-                      "wejścia w życie z odnośnika — sprawdź odnośniki w Dz.U.")
     return tekst
 
 
@@ -1698,7 +1700,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                            "się ustalić, które obowiązuje (" + "; ".join(jedn.uwagi) + ")",
                            starszy_id)
     # kilka całych brzmień artykułu, a przy którymś nie da się odczytać daty: wierność odczytu
-    # nie rozstrzyga, które obowiązuje — odmowa jak na ścieżce HTML (Astra, 6.12.2026)
+    # nie rozstrzyga, które obowiązuje — odmowa (przegląd Astry, 6.12.2026)
     if nieznane:
         return _odmowa_pdf(info, ref, ident, adres, url_pdf,
                            f"tekst jednolity drukuje {len(trafienia)} brzmienia artykułu, a przy "
