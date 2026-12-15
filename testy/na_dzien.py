@@ -44,7 +44,9 @@ PRZYPADKI = [
     # kolejny t.j. drukuje tylko przyszłe brzmienie (od 7.01.2024) — nie „potwierdzone”, stare brzmienie
     ("art. 385⁵ KC", "2023-06-30", ["działalnością gospodarczą"], [], ("nieustalone",) + USTAL[len(POTW):]),
     # masowy test (2026-11-10): wady HTML starszych t.j. — nagłówki, przypisy, „l”/„1” w numerze
-    ("art. 15 KPC", "2015-05-25", ["stał się właściwy"], ["Rozdział 1"], POTW),
+    # to samo brzmienie w t.j. 2014 i 2016, ale nowelizacje po obu stronach dnia nieprzeczytane:
+    # A → B → A niewykluczone, więc „nieustalone” z oboma brzmieniami (przegląd Astry, 6.12.2026)
+    ("art. 15 KPC", "2015-05-25", ["stał się właściwy", "to samo brzmienie"], ["Rozdział 1"], ("nieustalone",)),
     ("art. 316 DU/1997/553", "2017-03-03", ["zniszczeniem przedmiotu"], ["WOJSKOWA"], POTW),
     ("art. 430 KC", "2021-01-01", ["powierzonej jej czynności"], ["1638"], POTW),
     ("art. 516 DU/2000/1037", "2015-01-01", ["sądu rejestrowego"], ["2001/24"], POTW),
@@ -55,12 +57,16 @@ PRZYPADKI = [
      ("nieustalone",) + USTAL[len(POTW):]),
     # Astra (2026-11-12): kolejny t.j. (07.08.2020) drukuje art. 560² z wyprzedzeniem — nowela ogłoszona
     # 30.04.2020 wchodzi 30.11.2020; wcześniej „potwierdzone_kolejny_tj” dla przepisu, którego jeszcze nie było
-    ("art. 560² KPC", "2020-07-30", ["nie istniał"], ["przeciwdziałaniu przemocy"], USTAL[len(POTW):]),
+    # artykuł dodany nowelą z 30.11.2020, ale przed 30.07.2020 weszły w życie nowele nieprzeczytane,
+    # które mogły go dodać wcześniej — „nieustalone”, bez „nie istniał” (przegląd Astry, 6.12.2026)
+    ("art. 560² KPC", "2020-07-30", ["nie ma"], ["przeciwdziałaniu przemocy", "nie istniał"], ("nieustalone",)),
     ("art. 560² KPC", "2020-12-01", ["przeciwdziałaniu przemocy"], ["nie istniał"], USTAL),
     ("art. 36 § 1 KP", "2015-06-01", ["czas nieokreślony jest uzależniony"], ["zawartej na czas określony jest"], USTAL),
     ("art. 36 § 1 KP", "2016-03-01", ["umowy o pracę zawartej na czas określony"], [], USTAL),
     ("art. 22 § 1¹ KP", "2020-01-01", ["podaję cały artykuł", "bez względu na nazwę"], [], USTAL),
-    ("art. 154 § 1 KSH", "2020-01-01", ["5000 złotych"], ["50 000"], USTAL),
+    # to samo brzmienie w t.j. 2019 i 2020, a art. 154 wymieniają nowele przed dniem (2018/2244)
+    # i po nim (2019/1655) — A → B → A niewykluczone (przegląd Astry, 6.12.2026)
+    ("art. 154 § 1 KSH", "2020-01-01", ["5000 złotych", "to samo brzmienie"], ["50 000"], ("nieustalone",)),
     ("art. 148 § 1 KK", "2022-01-01", ["od lat 8"], ["od lat 10"], USTAL),
     ("art. 148 § 1 KK", "2024-01-01", ["od lat 10"], ["od lat 8"], USTAL),
     ("art. 27 u.p.k.", "2014-06-01", ["jeszcze nie obowiązywała"], [], None),

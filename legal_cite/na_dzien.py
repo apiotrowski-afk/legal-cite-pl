@@ -8,8 +8,9 @@ i porównania tekstów:
 
 1. między tekstem "przed" a wskazanym dniem nie weszła w życie żadna
    nowelizacja ustawy → brzmienie z "przed";
-2. artykuł brzmi tak samo w "przed" i "po" → to brzmienie (nowelizacje z tego
-   okresu go nie zmieniły);
+2. artykuł brzmi tak samo w "przed" i "po", a po jednej stronie dnia żadna
+   nowelizacja z okresu nie mogła go dotknąć → to brzmienie (samo A = A nie
+   wyklucza zmiany przed dniem cofniętej po nim: A → B → A);
 3. wszystkie nowelizacje z okresu między "przed" a "po" weszły w życie najpóźniej
    we wskazanym dniu → brzmienie z "po".
 
@@ -144,7 +145,7 @@ async def _artykul(c: httpx.AsyncClient, info: dict, wpis: dict, art: str,
             return "nie_obowiazuje", None
         if jedn.niejednoznaczne or nieznane:
             return "niejednoznaczne", "; ".join(jedn.uwagi)
-        if not od.raw_tok or not pdf_tj.wiernosc_pdftotext(jedn, od.raw_tok, od.wyjasnienia).ok:
+        if not od.raw_tok or not od.wiernosc(jedn).ok:
             return "blad", "odczyt PDF nie przeszedł kontroli warstwy tekstowej"
         return "ok", jedn.czysty()
     except httpx.HTTPError as e:
@@ -750,7 +751,13 @@ def _taki_sam(a: str, b: str) -> bool:
     # i bez adnotacji narzędzia o naprawionym numerze (⚠ Źródło drukuje numer…)
     bez = lambda s: re.sub(r'\n\n⚠ Źródło drukuje numer[^\n]*', '',  # noqa: E731
                            re.sub(r'^\s*Art\.\s*\S+?\s*\.', '', s or ""))
-    return "".join(pdf_tj.tokeny(bez(a))) == "".join(pdf_tj.tokeny(bez(b)))
+    return pdf_tj.klucz_porownania(bez(a)) == pdf_tj.klucz_porownania(bez(b))
+
+
+def _dotyka(p: dict) -> bool:
+    """Czy nowelizacja mogła zmienić artykuł: wymienia go, uchyla albo zmienia całą ustawę;
+    nowelizacja nieprzeczytana (wymienia=None) też — nie wiemy, że go nie zmienia."""
+    return p["wymienia"] is not False or p["uchyla"] or p["calosciowa"]
 
 
 async def _akt_ue_na_dzien(act: str, dzien: _dt.date) -> dict | str | None:
@@ -899,17 +906,27 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                    f"{zapowiedziane_uchylenie['data']:%d.%m.%Y}." if zapowiedziane_uchylenie else "")
                 + f"\n\n[dla modelu] na_dzien={dzien.isoformat()}; ustalenie={kod}; "
                 + (f"uchylenie_od={zapowiedziane_uchylenie['data'].isoformat()}; " if zapowiedziane_uchylenie else "")
-                + f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”")
+                + (f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”"
+                   if pewne else
+                   # nieustalone: brzmienie konkretnego tekstu jednolitego, nie przypisane dniowi
+                   f"cytuj_jako=„{ref} {nazwa}, {_zrodlo(wpis)}” (brzmienie tego tekstu, NIE "
+                   f"ustalone na dzień {dzien:%d.%m.%Y})"))
 
     if not do_dnia:
         return wynik(f"potwierdzone — od daty tego tekstu ({baza['data']:%d.%m.%Y}) do "
                      f"{dzien:%d.%m.%Y} nie weszła w życie żadna nowelizacja ustawy.",
                      "potwierdzone_brak_nowelizacji", baza, stan_b, tekst_b)
-    if nast and stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n):
+    # To samo brzmienie w obu tekstach potwierdza dzień tylko wtedy, gdy nie było możliwe
+    # A → B → A: zmiana przed dniem cofnięta po nim. Wystarczy, że po jednej stronie dnia
+    # żadna nowelizacja z okresu nie mogła dotknąć artykułu (Astra, STARE-PILNE z 1.12).
+    if (nast and stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)
+            and (not any(_dotyka(p) for p in do_dnia) or not any(_dotyka(p) for p in po_dniu))):
         return wynik(f"potwierdzone — artykuł brzmi tak samo w tym tekście i w kolejnym "
-                     f"({_zrodlo(nast)}); nowelizacje z tego okresu go nie zmieniły.",
+                     f"({_zrodlo(nast)}), a po jednej stronie tego dnia żadna nowelizacja z okresu "
+                     "nie mogła go dotknąć (przeczytane, nie wymieniają go ani nie zmieniają całej ustawy).",
                      "potwierdzone_identyczne_w_kolejnym_tj", baza, stan_b, tekst_b)
-    if nast and stan_b == stan_n and stan_b in ("brak", "nie_obowiazuje"):
+    if (nast and stan_b == stan_n and stan_b in ("brak", "nie_obowiazuje")
+            and (not any(_dotyka(p) for p in do_dnia) or not any(_dotyka(p) for p in po_dniu))):
         return wynik(f"potwierdzone — artykułu nie ma ani w tym tekście, ani w kolejnym "
                      f"({_zrodlo(nast)}).", "potwierdzone_brak_artykulu", baza, stan_b, tekst_b)
     # Kolejny t.j. drukujący kilka brzmień (np. tylko przyszłe, z nowelizacji ogłoszonej przed nim)
@@ -929,18 +946,31 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
 
     wymieniajace = [p for p in lista + wyprzedzone if p["wymienia"]]
     ostatnia = wymieniajace[-1] if wymieniajace else None
+    # Całe nowe brzmienie przed dniem i to samo w kolejnym tekście: nowelizacje nieprzeczytane
+    # (wymienia=None) też mogły zmienić artykuł między nimi — potwierdzamy tylko, gdy od
+    # wejścia nowego brzmienia do dnia ALBO od dnia do kolejnego tekstu żadna nie mogła go
+    # dotknąć (Astra 6.12: inaczej A → B → A z nowelami nieprzeczytanymi przechodziło).
+    pozniej = [p for p in lista + wyprzedzone
+               if ostatnia and p is not ostatnia and p["data"] >= ostatnia["data"]]
     if (nast and stan_n == "ok" and ostatnia and all(p["data"] <= dzien for p in wymieniajace)
-            and ostatnia["nowe_brzmienie"] and _taki_sam(ostatnia["nowe_brzmienie"], tekst_n)):
+            and ostatnia["nowe_brzmienie"] and _taki_sam(ostatnia["nowe_brzmienie"], tekst_n)
+            and (not any(_dotyka(p) for p in pozniej if p["data"] <= dzien)
+                 or not any(_dotyka(p) for p in pozniej if p["data"] > dzien))):
         return wynik(f"potwierdzone — {_adres(ostatnia['id'])} (w życie {ostatnia['data']:%d.%m.%Y}, przed tym "
                      f"dniem) nadała {ref} całe nowe brzmienie, a kolejny tekst ({_zrodlo(nast)}) ma to samo "
-                     "brzmienie, więc późniejsze nowelizacje artykułu nie zmieniły.",
+                     "brzmienie, a po jednej stronie tego dnia żadna późniejsza nowelizacja nie mogła go "
+                     "dotknąć.",
                      "potwierdzone_brzmieniem_z_nowelizacji", nast, stan_n, tekst_n)
-    if nast and stan_n != "niejednoznaczne" and wymieniajace and all(p["data"] <= dzien for p in wymieniajace):
+    # „Ustalone z treści nowelizacji” też nie może pomijać nowelizacji nieprzeczytanych: brzmienie
+    # z kolejnego tekstu tylko gdy po dniu nic nie mogło artykułu zmienić (cofnąć), brzmienie
+    # sprzed dnia tylko gdy przed dniem nic nie mogło go zmienić (Astra 6.12, runda 2).
+    if (nast and stan_n != "niejednoznaczne" and wymieniajace and all(p["data"] <= dzien for p in wymieniajace)
+            and not any(_dotyka(p) for p in po_dniu)):
         return wynik("ustalone z treści nowelizacji (nie potwierdzone) — nowelizacje wymieniające "
                      f"{ref} weszły w życie przed tym dniem, więc podaję brzmienie z kolejnego tekstu. "
                      "Zmiana mogła też dotknąć artykułu pośrednio — sprawdź wykaz poniżej.",
                      "ustalone_z_tresci_nowelizacji", nast, stan_n, tekst_n)
-    if wymieniajace and all(p["data"] > dzien for p in wymieniajace):
+    if wymieniajace and all(p["data"] > dzien for p in wymieniajace) and not any(_dotyka(p) for p in do_dnia):
         return wynik("ustalone z treści nowelizacji (nie potwierdzone) — nowelizacje wymieniające "
                      f"{ref} weszły w życie dopiero po tym dniu, więc podaję brzmienie sprzed nich. "
                      "Zmiana mogła też dotknąć artykułu pośrednio — sprawdź wykaz poniżej.",
@@ -962,8 +992,15 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         druga = {"ok": tekst_n, "brak": f"(w tym tekście nie ma {ref})",
                  "nie_obowiazuje": "(artykuł wydrukowany z wyprzedzeniem)"}.get(stan_n, f"({tekst_n})")
         dodatek = f"\n\nBrzmienie w kolejnym tekście ({_zrodlo(nast)}):\n{druga}"
+    # To samo brzmienie przed i po nie ustala dnia, gdy po obu jego stronach są nowelizacje,
+    # które mogły dotknąć artykułu: zmiana przed dniem mogła zostać cofnięta po nim (A → B → A).
+    taki_sam = bool(nast and stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n))
     return wynik(f"nieustalone — między tym tekstem a {dzien:%d.%m.%Y} weszły w życie nowelizacje "
-                 "ustawy" + (", a kolejny tekst jednolity ma inne brzmienie" if nast else
+                 "ustawy" + (", a kolejny tekst jednolity ma to samo brzmienie, ale przed tym dniem i "
+                             "po nim weszły w życie nowelizacje, które mogły dotknąć artykułu (wymieniają "
+                             "go albo ich treści nie sprawdzono) — zmiana mogła obowiązywać przejściowo"
+                             if taki_sam else
+                             ", a kolejny tekst jednolity ma inne brzmienie" if nast else
                              ", a nowszego tekstu jednolitego jeszcze nie ma")
                  + ". Podaję brzmienie z tekstu przed tym dniem"
                  + (" i z kolejnego" if nast else "") + "; ustal, która nowelizacja zmieniła artykuł.",

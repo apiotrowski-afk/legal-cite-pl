@@ -51,7 +51,7 @@ async def main(kody):
         w = collections.Counter()
         bledy = []
         for j in od.jednostki:
-            wyn = pdf_tj.wiernosc_pdftotext(j, od.raw_tok, od.wyjasnienia)
+            wyn = od.wiernosc(j)
             if not wyn.ok:
                 w["pdftotext_ZLE"] += 1
                 bledy.append((j.num, wyn.powod[:110]))

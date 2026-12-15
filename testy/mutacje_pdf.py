@@ -1,0 +1,98 @@
+"""Testy mutacyjne kontroli warstwy PDF: czy kontrola odrzuca uszkodzony odczyt.
+
+Dla każdej jednostki, której wierny odczyt przechodzi kontrolę, psujemy odczyt na kilka
+sposobów (ucięta końcówka, usunięte „nie”, usunięta lub zmieniona liczba, „1,5” → „15”)
+i sprawdzamy, czy kontrola go odrzuci. Każda przepuszczona mutacja to brzmienie, które
+narzędzie mogłoby oddać jako potwierdzone, choć jest inne niż w PDF.
+
+    python testy/mutacje_pdf.py DU/2026/1447 [IDENT ...]
+
+Wymaga eli2md i pdftotext; pierwsza konwersja kodeksu trwa do ~1,5 min.
+
+Stan na 2026-12-06 (11 t.j. tylko w PDF: KP, KC, KPC, KK, PrAut, u.z.n.k., u.p.k., u.k.k.,
+KRO, u.k.s.c., u.f.p.): przepuszczone 0 z 26 072 mutacji; poprawne odczyty zaliczone
+5511 z 5519. Przed poprawką (main b6113a5): przepuszczone 15 217 z 26 088 (każda ucięta
+końcówka, około połowy zmian liczb), zaliczone 5514.
+"""
+import asyncio
+import collections
+import dataclasses
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from legal_cite import pdf_tj
+
+SLOWO = re.compile(r"[^\W_]+", re.U)
+LICZBA = re.compile(r"(?<![\d,\x01])\d+(?![\d,])")   # bez etykiet punktów (znacznik \x01)
+
+
+def utnij_koniec(s: str, n: int) -> str | None:
+    m = list(SLOWO.finditer(s))
+    return s[:m[-n].start()].rstrip() if len(m) > n + 3 else None
+
+
+def usun_slowo(s: str, wzor: str) -> str | None:
+    m = [x for x in SLOWO.finditer(s) if re.fullmatch(wzor, x.group(0), re.I)]
+    if not m:
+        return None
+    x = m[len(m) // 2]
+    return s[:x.start()] + s[x.end():]
+
+
+def zamien_liczbe(s: str, f) -> str | None:
+    m = [x for x in LICZBA.finditer(s) if f(x.group(0))]
+    if not m:
+        return None
+    x = m[len(m) // 2]
+    return s[:x.start()] + f(x.group(0)) + s[x.end():]
+
+
+def bez_przecinka(s: str) -> str | None:
+    m = re.search(r"(\d),(\d)", s)
+    return s[:m.start()] + m.group(1) + m.group(2) + s[m.end():] if m else None
+
+
+MUTACJE = {
+    "koniec-1": lambda s: utnij_koniec(s, 1),
+    "koniec-3": lambda s: utnij_koniec(s, 3),
+    "bez-nie": lambda s: usun_slowo(s, "nie"),
+    "bez-liczby": lambda s: usun_slowo(s, r"\d{2,}"),
+    "liczba+0": lambda s: zamien_liczbe(s, lambda v: v + "0" if len(v) <= 2 else None),
+    "liczba-cyfra": lambda s: zamien_liczbe(s, lambda v: v[:-1] if len(v) >= 2 else None),
+    "przecinek": bez_przecinka,
+}
+
+
+async def main(idenci: list[str]) -> int:
+    przepuszczone_razem = 0
+    for ident in idenci:
+        od = await pdf_tj.odczyt(ident)
+        wierne = collections.Counter()
+        wyniki = collections.defaultdict(collections.Counter)
+        niezaliczone = []
+        for j in od.jednostki:
+            if not od.wiernosc(j).ok:
+                wierne["niezaliczone"] += 1
+                niezaliczone.append(j.num)
+                continue
+            wierne["zaliczone"] += 1
+            for nazwa, f in MUTACJE.items():
+                p = f(j.pelny)
+                if p is None or p == j.pelny:
+                    continue
+                ok = od.wiernosc(dataclasses.replace(j, pelny=p, tekst=p)).ok
+                wyniki[nazwa]["PRZEPUSZCZONA" if ok else "odrzucona"] += 1
+        print(f"{ident}: wierny odczyt {dict(wierne)}; niezaliczone: {niezaliczone[:20]}")
+        for nazwa, c in wyniki.items():
+            przepuszczone_razem += c["PRZEPUSZCZONA"]
+            print(f"   {nazwa:14s} przepuszczona {c['PRZEPUSZCZONA']:5d} / {sum(c.values()):5d}")
+    print(f"\nprzepuszczone mutacje razem: {przepuszczone_razem}")
+    return 1 if przepuszczone_razem else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    sys.exit(asyncio.run(main(sys.argv[1:])))

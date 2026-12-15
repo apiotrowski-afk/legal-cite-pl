@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import collections
 import dataclasses
 import datetime as _dt
 import hashlib
@@ -118,6 +119,7 @@ def _rozdziel_indeksy(s: str) -> str:
 
 
 _PRZYPIS_RE = re.compile(r"\[\^([^\]\s]+)\]")
+
 _NOTKA_RE = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+⁾")
 # etykieta odnośnika redakcyjnego „I)” (t.j.: „1)I) Niniejsza ustawa…”, „I) Odnośnik dodany
 # przez…”): pdftotext wypisuje ją osobno, a jako słowo „i” nie była pomijana przy porównaniu
@@ -151,9 +153,57 @@ def tokeny(s: str, opcjonalne: bool = False) -> list[str]:
 
 
 def _tokeny_pdftotext(raw: str) -> list[str]:
+    return _tokeny_warstwy(raw)[0]
+
+
+# Wartość maski wyjasnienia_warstwy() na pierwszym słowie treści przypisu (inne
+# wyjaśnione słowa mają 1).
+POCZATEK_PRZYPISU = 2
+
+# Znaczniki słów warstwy (drugi wynik _tokeny_warstwy):
+ODN = 1    # numer odnośnika przy tekście: „5a)1) zasobach”, „z późn. zm.2))”, „Oddział 21 14)⏎”,
+           # drugi z rzędu: „Art. 1.2) 3) Kodeks”
+ETYK = 2   # numer w osobnym wierszu „4)” — etykieta punktu albo numer przypisu u dołu strony
+WIERSZ = 3  # numer na początku wiersza z tekstem „103) Ze zmianą…” — punkt albo przypis
+STOPKA = 4  # stopka strony tekstu ujednoliconego: sama data „2015-01-07” w wierszu
+_ZNACZNIK_RE = re.compile(r"(?P<odn>(?<=[^\s\d(])\d{1,3}(?=\))|(?<=\S[ \t])\d{1,3}(?=\)[.,;:]?[ \t]*$)"
+                          r"|(?<=\d\) )\d{1,3}(?=\)))"
+                          r"|(?P<etyk>(?m:^)\d{1,3}(?=\)[ \t]*$))"
+                          r"|(?P<wiersz>(?m:^)\d{1,3}(?=\)[ \t]+\S))"
+                          r"|(?P<stopka>(?m:^)\d{4}-\d{2}-\d{2}(?:[ \t]+\d{4}-\d{2}-\d{2})*(?=[ \t]*$))", re.M)
+
+
+def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
+    """Słowa warstwy pdftotext i ich znaczniki (ODN, ETYK, 0). Znaczniki pochodzą
+    z zapisu samej warstwy: odnośnik stoi w niej bez odstępu przed „)”, numer przypisu
+    u dołu strony — w osobnym wierszu. Numeracja przypisów w odczycie eli2md bywa inna
+    niż w druku, więc o tym, czy cyfra jest odnośnikiem, rozstrzyga układ warstwy."""
     # łamanie wyrazu na końcu wiersza: „wynagro-\ndzenia” → „wynagrodzenia”
     raw = re.sub(r"(\w)-\n(?=[a-ząćęłńóśźż])", r"\1", raw)
-    return tokeny(raw)
+    # etykiety „I)” usuwamy na całej warstwie PRZED podziałem na kawałki: wzorzec patrzy na
+    # znak przed etykietą („1)I)”), a ten po podziale zostałby w poprzednim kawałku
+    raw = _RZYMSKA_ETYKIETA_RE.sub(" ", raw)
+    daty = collections.Counter(m.group("stopka") for m in _ZNACZNIK_RE.finditer(raw) if m.group("stopka"))
+    out: list[str] = []
+    znaczniki = bytearray()
+    pos = 0
+    for m in _ZNACZNIK_RE.finditer(raw):
+        kawalek = tokeny(raw[pos:m.start()])
+        out += kawalek
+        znaczniki += bytes(len(kawalek))
+        if m.group("stopka"):
+            t = tokeny(m.group(0))
+            out += t
+            # stopka powtarza się na stronach; pojedyncza data w wierszu może być treścią
+            znaczniki += bytes([STOPKA if daty[m.group(0)] >= 3 else 0]) * len(t)
+        else:
+            out.append(m.group(0))
+            znaczniki.append(ODN if m.group("odn") else ETYK if m.group("etyk") else WIERSZ)
+        pos = m.end()
+    kawalek = tokeny(raw[pos:])
+    out += kawalek
+    znaczniki += bytes(len(kawalek))
+    return out, znaczniki
 
 
 # --- drzewo jednostek z Markdown eli2md -----------------------------------
@@ -169,6 +219,13 @@ class Jednostka:
     uwagi: list = dataclasses.field(default_factory=list)  # wybór brzmień podjednostek
     niejednoznaczne: bool = False  # kilka brzmień podjednostki bez czytelnej daty
     wlasny_odnosnik: str | None = None  # odnośnik przy samym oznaczeniu artykułu
+    # Kontekst za jednostką w tym samym odczycie (nagłówki działów/rozdziałów i początek
+    # następnej jednostki): kontrola dopasowuje go razem z jednostką, żeby ucięta końcówka
+    # nie zostawała poza sprawdzanym zakresem warstwy (przegląd Astry 2026-12-01: 377/377
+    # artykułów u.f.p. z uciętymi słowami przechodziło kontrolę).
+    kontekst_za: str = ""
+    odnosniki_za: list = dataclasses.field(default_factory=list)  # odnośniki w kontekście
+    koniec_dokumentu: bool = False   # za jednostką nie ma już nic w odczycie
 
     def czysty(self) -> str:
         """Tekst do pokazania: bez znaczników opcjonalności."""
@@ -295,7 +352,8 @@ def _wybierz_zdania(tekst: str, wyb: dict) -> str:
     return tekst
 
 
-def _tekst_wezla(node: dict, odn: list[str], stop: list[bool], wyb: dict | None = None) -> str:
+def _tekst_wezla(node: dict, odn: list[str], stop: list[bool], wyb: dict | None = None,
+                 z_odnosnikami: bool = False) -> str:
     typ = node.get("type")
     czesci = []
     if typ in _ETYKIETY:
@@ -314,10 +372,11 @@ def _tekst_wezla(node: dict, odn: list[str], stop: list[bool], wyb: dict | None 
         if ch.get("type") == "text" and _NAGLOWEK_RE.match(_PRZYPIS_RE.sub("", ch.get("text") or "")):
             stop[0] = True
             break
-        czesci.append(_tekst_wezla(ch, odn, stop, wyb))
+        czesci.append(_tekst_wezla(ch, odn, stop, wyb, z_odnosnikami))
     s = " ".join(c for c in czesci if c)
-    odn.extend(_PRZYPIS_RE.findall(s))
-    s = _PRZYPIS_RE.sub("", s)
+    if not z_odnosnikami:       # z_odnosnikami: znaczniki [^n] zostają w tekście (kontekst)
+        odn.extend(_PRZYPIS_RE.findall(s))
+        s = _PRZYPIS_RE.sub("", s)
     s = re.sub(r"(?m)^\\(?=[>#])", "", s)
     return re.sub(r"\s+", " ", s).strip()
 
@@ -338,10 +397,12 @@ def jednostki_md(md: str, przypisy: dict[str, str],
     bloki = [drzewo.get("body") or []] + [a.get("body") or [] for a in drzewo.get("annexes") or []]
     # rozporządzenie nie ma artykułów — jednostką główną są paragrafy („par”)
     glowna = "art" if any(n.get("type") == "art" for b in bloki for n in b) else "par"
-    wezly = max(bloki, key=lambda b: sum(1 for n in b if n.get("type") == glowna))
+    i_bloku = max(range(len(bloki)), key=lambda i: sum(1 for n in bloki[i] if n.get("type") == glowna))
+    wezly = bloki[i_bloku]
+    tytuly = [None] + [a.get("heading") or "" for a in drzewo.get("annexes") or []]  # „Załącznik nr 1”
     out: list[Jednostka] = []
     monotonicznie, poprzedni = True, -1
-    for node in wezly:
+    for poz_wezla, node in enumerate(wezly):
         if node.get("type") != glowna:
             continue
         num = str(node.get("num", ""))
@@ -367,10 +428,103 @@ def jednostki_md(md: str, przypisy: dict[str, str],
         if zdania:
             wyb["niejednoznaczne"] = True
             wyb["uwagi"] += zdania
+        kontekst, odn_za, koniec = _kontekst_za(wezly, poz_wezla, glowna, bloki, i_bloku, tytuly)
         out.append(Jednostka(num, klucz, tekst, odn, data, pelny=pelny,
                              uwagi=wyb["uwagi"], niejednoznaczne=wyb["niejednoznaczne"],
-                             wlasny_odnosnik=wlasny))
+                             wlasny_odnosnik=wlasny, kontekst_za=kontekst,
+                             odnosniki_za=odn_za, koniec_dokumentu=koniec))
     return out, monotonicznie
+
+
+# Ile słów następnej jednostki dopasowujemy za sprawdzaną; nagłówki działów i rozdziałów
+# między nimi wchodzą w całości (do _MAX_KONTEKST słów łącznie).
+_KONTEKST_SLOW = 10
+_MAX_KONTEKST = 80
+
+
+def _tekst_kontekstu(node: dict) -> str:
+    """Tekst węzła ze znacznikami odnośników [^n] (odnośniki liczy _kontekst_za)."""
+    if node.get("type") == "heading":
+        return f"{node.get('label') or ''} {node.get('text') or ''}"
+    return _tekst_wezla(node, [], [False], z_odnosnikami=True)
+
+
+def _ogon_wezla(node: dict, stop: list[bool], out: list[str]) -> None:
+    """Tekst dzieci węzła od miejsca, w którym _tekst_wezla (bez wyboru brzmień, jak dla
+    `pelny`) przestaje czytać: nagłówek działu/rozdziału, podpis albo uwaga wpięte przez
+    eli2md do ostatniego artykułu i wszystko za nimi. Warunki ucięcia jak w _tekst_wezla."""
+    for ch in node.get("children") or []:
+        if not stop[0]:
+            if ch.get("type") in ("heading", "signature", "note") or (
+                    ch.get("type") == "text"
+                    and _NAGLOWEK_RE.match(_PRZYPIS_RE.sub("", ch.get("text") or ""))):
+                stop[0] = True
+            else:
+                _ogon_wezla(ch, stop, out)
+                continue
+        out.append(_tekst_kontekstu(ch))
+
+
+def _kontekst_za(wezly: list[dict], poz: int, glowna: str, bloki: list[list[dict]],
+                 i_bloku: int, tytuly: list) -> tuple[str, list[str], bool]:
+    """Tekst stojący w odczycie za jednostką wezly[poz]: wszystko do początku następnej
+    jednostki głównej włącznie z jej pierwszymi słowami; za ostatnią jednostką bloku —
+    początek następnego bloku (załącznika). Zwraca (tekst, odnośniki w nim, czy koniec
+    dokumentu)."""
+    czesci: list[str] = []
+    odn: list[str] = []
+    slow = 0
+
+    def dodaj(tekst: str, limit: int) -> None:
+        """Pierwsze `limit` słów tekstu (ze znacznikami [^n]); odnośniki liczą się tylko
+        te, które stoją w dodanej części — reszta następnej jednostki nie jest sprawdzana."""
+        nonlocal slow
+        wszystkie: list[str] = []
+        przy: list[tuple[int, str]] = []          # (słów przed odnośnikiem, numer)
+        for kawalek in re.split(r"(\[\^[^\]\s]+\])", tekst):
+            m = _PRZYPIS_RE.fullmatch(kawalek)
+            if m:
+                przy.append((len(wszystkie), m.group(1)))
+            else:
+                wszystkie += tokeny(kawalek, opcjonalne=True)
+        # nie ucinamy między liczbą a jej indeksem górnym („art. 99 | ²” — w warstwie „992”)
+        n = max(0, min(limit, len(wszystkie)))
+        while 0 < n < len(wszystkie) and wszystkie[n].startswith(OPC):
+            n += 1
+        dodane = wszystkie[:n]
+        # odnośnik za ostatnim dodanym słowem ucinanego tekstu leży poza sprawdzanym zakresem;
+        # tekst dodany w całości (nagłówek „DZIAŁ JEDENASTY (uchylony)[^51]”) — wszystkie
+        odn.extend(nr for przed, nr in przy if przed < n or n == len(wszystkie))
+        if dodane:
+            czesci.append(" ".join(dodane))
+            slow += len(dodane)
+
+    ogon: list[str] = []
+    _ogon_wezla(wezly[poz], [False], ogon)
+    for tekst in ogon:
+        dodaj(tekst, _MAX_KONTEKST - slow)
+    for i in range(poz + 1, len(wezly)):
+        node = wezly[i]
+        if slow >= _MAX_KONTEKST:
+            return " ".join(czesci), odn, False
+        tekst = _tekst_kontekstu(node)
+        if node.get("type") == glowna:
+            dodaj(tekst, _KONTEKST_SLOW)
+            return " ".join(czesci), odn, False
+        dodaj(tekst, _MAX_KONTEKST - slow)
+    # za ostatnią jednostką bloku: początek następnego niepustego bloku (załącznika)
+    for i in range(i_bloku + 1, len(bloki)):
+        przed = slow
+        if tytuly[i]:
+            dodaj(tytuly[i], _MAX_KONTEKST - slow)
+        for node in bloki[i]:
+            if slow - przed >= _KONTEKST_SLOW:
+                break
+            dodaj(_tekst_kontekstu(node), _KONTEKST_SLOW - (slow - przed))
+        if slow > przed:
+            return " ".join(czesci), odn, False
+    # dalej w odczycie nie ma już nic: za kontekstem warstwa może mieć tylko nagłówki i przypisy
+    return " ".join(czesci), odn, True
 
 
 # Definicja przypisu z kolejnymi akapitami: eli2md zapisuje je po pustym
@@ -398,20 +552,36 @@ class WynikWiernosci:
     niewyjasnione: list[str] = dataclasses.field(default_factory=list)
 
 
+def _styk_cyfr(a: str, b: str) -> bool:
+    """Czy złączenie a+b skleiłoby dwie liczby („1” + „5” → „15”). Takiego złączenia nie
+    tłumaczy łamanie wyrazu, a zaciera ono różnicę między „1,5%” a „15%”."""
+    return bool(a) and bool(b) and a[-1].isdigit() and b[0].isdigit()
+
+
 def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int,
-             pomin: bytearray | None = None) -> tuple[int, int, list[int]] | None:
+             pomin: bytearray | None = None, znaczniki: bytearray | None = None,
+             pominiete: list[tuple[int, str]] | None = None, granica: int | None = None,
+             slad: dict | None = None) -> tuple[int, int, list[int]] | None:
     """Dopasowuje słowa artykułu jako uporządkowany podciąg warstwy tekstowej
     od pozycji start. Zwraca (pierwsza, za_ostatnią, pozycje_dopasowane) albo
     None. Toleruje wyraz złamany na końcu wiersza (dwa słowa warstwy = jedno
     słowo artykułu) i odwrotnie (słowo warstwy = dwa słowa artykułu). Słowo
     opcjonalne (indeks górny) może w warstwie nie wystąpić. Pozycje oznaczone
     w pomin (nagłówki stron, przypisy) nie są treścią: słowo artykułu nie może
-    się do nich dopasować („w” z przypisu zamiast „W sprawach…” za nim)."""
+    się do nich dopasować („w” z przypisu zamiast „W sprawach…” za nim).
+    znaczniki — znaczniki warstwy (_tokeny_warstwy): liczba z doklejonym odnośnikiem
+    musi mieć w warstwie znacznik ODN.
+    pominiete — gdy podana, dostaje (indeks w md_tok, słowo) słów opcjonalnych, których nie
+    dopasowano. granica + slad — slad["raw"] dostaje pozycję warstwy, na której kończy się
+    dopasowanie md_tok[:granica] (koniec jednostki przed kontekstem), a slad["doklejone"]
+    — pozycje liczb z doklejonym odnośnikiem (każda zużywa jeden zapas odnośników)."""
     i, j = start, 0
     pozycje: list[int] = []
     pierwsza = -1
     n_md, n_raw = len(md_tok), len(raw_tok)
     while j < n_md:
+        if slad is not None and granica is not None and j >= granica and "raw" not in slad:
+            slad["raw"] = i
         t = md_tok[j]
         opcjonalne = t.startswith(OPC)
         t = t.lstrip(OPC)
@@ -420,6 +590,8 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
         # słowo odczytu stoi w niej od razu: indeks pomijamy, zamiast dopasować
         # go do takiej samej cyfry o kilka słów dalej (tu: „1” z „ust. 1”)
         if opcjonalne and nast is not None and i < n_raw and raw_tok[i] == nast and t != nast:
+            if pominiete is not None:
+                pominiete.append((j, t))
             j += 1
             continue
         k, limit = i, min(n_raw, i + (3 if opcjonalne else max_przerwa) + 1)
@@ -433,23 +605,42 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
             if r == t:
                 trafiony = (k + 1, 1)
                 break
-            if k + 1 < n_raw and raw_tok[k] + raw_tok[k + 1] == t:
+            # wyraz złamany: obie połowy muszą być treścią — „nie” + „Złożony” z przypisu
+            # nie składa się w „niezłożony” (Astra)
+            if (k + 1 < n_raw and raw_tok[k] + raw_tok[k + 1] == t
+                    and not _styk_cyfr(raw_tok[k], raw_tok[k + 1])
+                    and not (pomin is not None and pomin[k + 1])):
+                # Drugiej połowy NIE liczymy jako użytej: bez dowodu łamania wyrazu (łącznik na
+                # końcu wiersza skleja już _tokeny_warstwy) „Ponad to” w warstwie nie potwierdza
+                # odczytu „Ponadto” (Astra 6.12, runda 2). Druga połowa zostaje do wyjaśnienia
+                # jak każde inne słowo — zwykle więc takie złączenie kończy się odmową.
                 trafiony = (k + 2, 1)
-                pozycje.append(k)
                 break
-            if nast is not None and r == t + nast:
+            # słowo warstwy = dwa słowa odczytu; liczba z indeksem górnym („Art. 6¹.” →
+            # „61”) łączy się tylko z indeksem (OPC), nigdy z kolejną zwykłą liczbą
+            if (nast is not None and r == t + nast
+                    and (not _styk_cyfr(t, nast) or md_tok[j + 1].startswith(OPC))):
                 trafiony = (k + 1, 2)
                 break
             # numer odnośnika doklejony do liczby bez odstępu („pkt 10–20⁵” → „205”):
-            # liczba + 1–2 cyfry, a tuż za nią następne słowo artykułu
-            if (t.isdigit() and r.startswith(t) and r[len(t):].isdigit()
-                    and len(r) - len(t) <= 2 and nast is not None
-                    and k + 1 < n_raw and raw_tok[k + 1] == nast):
+            # liczba + 1–2 cyfry, tylko gdy warstwa zapisuje to jak odnośnik („20⁵⁾” →
+            # „205)” bez odstępu, znacznik ODN), a tuż za nią następne słowo artykułu.
+            # Bez znacznika „50” przechodziło jako „5” (Astra).
+            # Numer odnośnika nie zaczyna się od zera („20)” to nie „2” + odnośnik „0”), a każde
+            # takie dopasowanie zużywa zapas odnośników jednostki (slad["doklejone"]).
+            if (t.isdigit() and r.startswith(t) and r[len(t):].isdigit() and len(r) - len(t) <= 2
+                    and not r[len(t):].startswith("0")
+                    and znaczniki is not None and znaczniki[k] == ODN
+                    and nast is not None and k + 1 < n_raw and raw_tok[k + 1] == nast):
                 trafiony = (k + 1, 1)
+                if slad is not None:
+                    slad.setdefault("doklejone", []).append(k)
                 break
             k += 1
         if trafiony is None:
             if opcjonalne:
+                if pominiete is not None:
+                    pominiete.append((j, t))
                 j += 1
                 continue
             return None
@@ -460,6 +651,8 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
         j += skok
     if pierwsza < 0:
         return None
+    if slad is not None and "raw" not in slad:
+        slad["raw"] = i
     return pierwsza, i, pozycje
 
 
@@ -486,7 +679,8 @@ def _ciag_przypisu(raw_tok: list[str], q: int, cel: str, stop: bytearray) -> tup
     return q, zebrane
 
 
-def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str) -> bytearray:
+def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str,
+                        znaczniki: bytearray | None = None) -> bytearray:
     """Dla każdego słowa warstwy tekstowej: czy należy do nagłówka strony albo
     do przypisu wydrukowanego u dołu strony (1), czy do treści (0).
 
@@ -508,6 +702,7 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str) 
     poczatek_bloku = bytearray(n + 1)   # tu zaczyna się nagłówek strony albo przypis z bloku
     poczatek_bloku[n] = 1
     strony: list[int] = []              # pozycje nagłówków stron
+    zakresy: list[tuple[int, int]] = []
     for k in range(n - 3):
         # nagłówek strony: „Dziennik Ustaw – 3 – Poz. 795” albo „Monitor Polski – 3 – Poz. 573”
         if (raw_tok[k], raw_tok[k + 1]) in (("dziennik", "ustaw"), ("monitor", "polski")):
@@ -515,12 +710,37 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str) 
                 if raw_tok[q] == "poz" and raw_tok[q + 1] == pos:
                     for x in (k, k + 1, q, q + 1):
                         maska[x] = naglowki[x] = 1
-                    if raw_tok[k + 2].isdigit() and k + 2 < q:   # numer strony
-                        maska[k + 2] = naglowki[k + 2] = 1
                     poczatek_bloku[k] = 1
                     strony.append(k)
+                    zakresy.append((k, q))
                     break
     strony.append(n)
+    if znaczniki is not None:               # stopka strony tekstu ujednoliconego (data)
+        for x in range(n):
+            if znaczniki[x] == STOPKA:
+                maska[x] = naglowki[x] = 1
+    # Numer strony: strony idą kolejno, więc maskujemy tylko OCZEKIWANY numer — pdftotext
+    # wstawia przed nim numery przypisów i inne słowa („Dziennik Ustaw 9) – 21 – Poz.”,
+    # „Dziennik Ustaw 5) uchylony 6) uchylony – 87 – Poz.”). Dowolna liczba przed „Poz.”
+    # mogłaby być treścią przepisu.
+    przes = collections.Counter(int(raw_tok[k + 2]) - i for i, (k, q) in enumerate(zakresy)
+                                if k + 2 < q and raw_tok[k + 2].isdigit())
+    poprzednia = None
+    for i, (k, q) in enumerate(zakresy):
+        # oczekiwany: kolejny po poprzednim albo z przesunięcia całego dokumentu (gdy któryś
+        # nagłówek nie został rozpoznany); bez zgadywania „pierwsza liczba za nagłówkiem”
+        oczekiwane = {str(poprzednia + 1)} if poprzednia is not None else set()
+        if przes:
+            oczekiwane.add(str(i + przes.most_common(1)[0][0]))
+        # numer stoi między „Dziennik Ustaw” a „Poz.”, tuż przed nagłówkiem albo tuż za „Poz. N”
+        miejsca = [*range(k + 2, q), k - 1, q + 2]
+        x = next((x for x in miejsca if 0 <= x < n and not maska[x] and raw_tok[x] in oczekiwane),
+                 None)
+        if x is not None:
+            maska[x] = naglowki[x] = 1
+            if x == k - 1:              # nagłówek zaczyna się numerem: tu kończy się blok przypisów
+                poczatek_bloku[x] = 1
+            poprzednia = int(raw_tok[x])
 
     def za_liczbami(q: int) -> int:
         while q < n and raw_tok[q].isdigit() and not naglowki[q]:
@@ -528,10 +748,43 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str) 
         return q
 
     po_slowie: dict[str, list[str]] = {}   # pierwsze słowo przypisu → treści zlepione w napis
+    liczby_przypisu: dict[str, int] = {}   # treść → ile liczb ma przypis („str. 1”, „1) dyrektywę”)
+    koncowe: dict[str, int] = {}           # treść → ile liczb kończy przypis („… poz. 176 i 340”)
     for tresc in przypisy.values():
-        slowa = [t for t in tokeny(tresc) if not t.isdigit()]
-        if slowa and "".join(slowa) not in po_slowie.setdefault(slowa[0], []):
-            po_slowie[slowa[0]].append("".join(slowa))
+        wszystkie = tokeny(tresc)
+        slowa = [t for t in wszystkie if not t.isdigit()]
+        if not slowa:
+            continue
+        cel = "".join(slowa)
+        if cel not in po_slowie.setdefault(slowa[0], []):
+            po_slowie[slowa[0]].append(cel)
+        ile = len(wszystkie) - len(slowa)
+        liczby_przypisu[cel] = min(liczby_przypisu.get(cel, ile), ile)
+        ile = len(wszystkie) - 1 - max(i for i, t in enumerate(wszystkie) if not t.isdigit())
+        koncowe[cel] = min(koncowe.get(cel, ile), ile)
+
+    def oznacz(k: int, q: int, liczby: int = 0, poczatek: bool = True, na_koncu: int = 0) -> None:
+        """Przypis od k do q oraz liczby tuż za nim: kończące jego treść („z 29.02.2024”,
+        „str. 1”; _ciag_przypisu kończy na ostatnim słowie) albo numery jego wyliczenia,
+        które pdftotext wypisał za treścią — najwyżej tyle, ile liczb ma przypis, a nie
+        stoi w środku (k..q); nie dowolny ciąg cyfr za nim. Numer przypisu: jeden numer ETYK/WIERSZ tuż przed treścią
+        („4)⏎Dodana…”, „103) Ze zmianą…”); gdy go tam nie ma (pdftotext wypisał numer gdzie
+        indziej), początek przypisu dostaje POCZATEK_PRZYPISU, a kontrola daje za niego jeden
+        zapas numeru. Reszta przypisu przeniesiona na następną stronę (poczatek=False) numeru
+        nie ma; może się zaczynać numerem punktu wyliczenia („21) dyrektywy…”)."""
+        # co najmniej liczby kończące sam tekst przypisu (warstwa bywa ma w środku więcej liczb)
+        zostalo = max(na_koncu, liczby - sum(1 for x in range(k, q) if raw_tok[x].isdigit()))
+        koniec = q
+        while koniec < n and koniec - q < zostalo and raw_tok[koniec].isdigit() \
+                and not naglowki[koniec]:
+            koniec += 1
+        maska[k:koniec] = b"\x01" * (koniec - k)
+        numer = (znaczniki is not None and k > 0 and znaczniki[k - 1] in (ETYK, WIERSZ)
+                 and not maska[k - 1])
+        if numer:
+            maska[k - 1] = 1
+        elif poczatek:
+            maska[k] = POCZATEK_PRZYPISU
 
     def reszta_na_stronie(naglowek: int, reszta: str) -> tuple[int, int] | None:
         """Reszta przeniesionego przypisu na stronie zaczynającej się nagłówkiem
@@ -551,22 +804,29 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str) 
         for cel in po_slowie.get(raw_tok[k], ()):
             q, zebrane = _ciag_przypisu(raw_tok, k, cel, naglowki)
             if zebrane == len(cel) and poczatek_bloku[za_liczbami(q)]:
-                maska[k:q] = b"\x01" * (q - k)
+                oznacz(k, q, liczby_przypisu.get(cel, 0), na_koncu=koncowe.get(cel, 0))
                 poczatek_bloku[k] = 1
                 break
             if 0 < zebrane < len(cel) and q < n and poczatek_bloku[q] and naglowki[q]:
                 dalej = reszta_na_stronie(q, cel[zebrane:])
                 if dalej:
-                    maska[k:q] = b"\x01" * (q - k)
-                    maska[dalej[0]:dalej[1]] = b"\x01" * (dalej[1] - dalej[0])
+                    oznacz(k, q)
+                    oznacz(dalej[0], dalej[1], liczby_przypisu.get(cel, 0)
+                           - sum(1 for x in range(k, q) if raw_tok[x].isdigit()), poczatek=False,
+                           na_koncu=koncowe.get(cel, 0))
                     poczatek_bloku[k] = poczatek_bloku[dalej[0]] = 1
                     break
     return maska
 
 
 def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearray,
-                       max_przerwa: int = _MAX_PRZERWA) -> WynikWiernosci:
-    """wyjasnione — wynik wyjasnienia_warstwy() dla tej samej warstwy."""
+                       max_przerwa: int = _MAX_PRZERWA,
+                       znaczniki: bytearray | None = None) -> WynikWiernosci:
+    """wyjasnione — wynik wyjasnienia_warstwy() dla tej samej warstwy; znaczniki — drugi
+    wynik _tokeny_warstwy() (bez nich odnośniki doklejone do tekstu nie są rozpoznawane
+    i kontrola jest ostrzejsza)."""
+    if znaczniki is not None and len(znaczniki) != len(raw_tok):
+        raise TypeError("znaczniki: oczekiwano drugiego wyniku _tokeny_warstwy(…)")
     if len(wyjasnione) != len(raw_tok):
         raise TypeError("wyjasnione: oczekiwano wyniku wyjasnienia_warstwy(raw_tok, …)")
     # pełny tekst ze wszystkimi wydrukowanymi brzmieniami: wybór brzmienia nie
@@ -590,23 +850,70 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
     while n_glowy < len(md_tok) and md_tok[n_glowy].startswith(OPC):
         n_glowy += 1
     glowa = md_tok[:n_glowy]
+    # Za jednostką dopasowujemy też to, co stoi za nią w odczycie (nagłówki, początek
+    # następnej jednostki): słowa uciętej końcówki zostają wtedy w sprawdzanym zakresie
+    # jako niewyjaśnione, zamiast leżeć za ostatnim dopasowanym słowem.
+    kontekst = tokeny(jedn.kontekst_za, opcjonalne=True) if jedn.kontekst_za else []
+    calosc = md_tok + kontekst
     najlepszy: WynikWiernosci | None = None
     for k in kandydaci:
-        if _dopasuj(glowa, raw_tok, k, 3, wyjasnione) is None:
+        if _dopasuj(glowa, raw_tok, k, 3, wyjasnione, znaczniki) is None:
             continue
-        wynik = _dopasuj(md_tok, raw_tok, k, max_przerwa, wyjasnione)
+        pominiete: list[tuple[int, str]] = []
+        slad: dict = {}
+        wynik = _dopasuj(calosc, raw_tok, k, max_przerwa, wyjasnione, znaczniki, pominiete,
+                         granica=len(md_tok), slad=slad)
         if wynik is None:
-            najlepszy = najlepszy or WynikWiernosci(
-                False, "słowa odczytu nie układają się w kolejności warstwy tekstowej PDF")
+            powod = ("słowa odczytu nie układają się w kolejności warstwy tekstowej PDF"
+                     if not kontekst or _dopasuj(md_tok, raw_tok, k, max_przerwa, wyjasnione,
+                                                 znaczniki) is None
+                     else "nie da się potwierdzić końca jednostki: za odczytem warstwa tekstowa "
+                          "PDF nie przechodzi w to, co według odczytu stoi dalej")
+            najlepszy = najlepszy or WynikWiernosci(False, powod)
             continue
         pierwsza, za, pozycje = wynik
+        granica = slad.get("raw", za)   # koniec jednostki w warstwie; dalej kontekst
+        if jedn.koniec_dokumentu:       # za jednostką nic już nie ma: reszta warstwy też się liczy
+            za = len(raw_tok)
         uzyte = set(pozycje)
-        # etykiety punktów i liter („9a”, „g”) pdftotext wypisuje w innym miejscu
-        # niż treść, więc pominięte przy dopasowaniu nie świadczą o utracie tekstu
-        etykiety = {t.lstrip(OPC) for t in md_tok if t.startswith(OPC)}
-        niewyjasnione = [raw_tok[p] for p in range(pierwsza, za)
-                         if p not in uzyte and not wyjasnione[p]
-                         and raw_tok[p] not in etykiety and not raw_tok[p].isdigit()]
+        # Pominięte słowo warstwy jest wyjaśnione tylko przez: nagłówek strony lub przypis
+        # w tym miejscu (wyjasnione), etykietę punktu/litery, której przy dopasowaniu nie
+        # dopasowano (pdftotext wypisuje je gdzie indziej niż treść), albo numer odnośnika
+        # (znacznik ODN/ETYK z warstwy). Zapasy rozliczamy OSOBNO dla jednostki i dla
+        # kontekstu: etykieta następnej jednostki nie może wyjaśnić słowa zgubionego w tej
+        # (Astra, 6.12: „a” z „lit. a” art. 2 tłumaczyło zgubione „a” art. 1). Każda etykieta
+        # i każdy odnośnik tłumaczy jedno wystąpienie; liczby nie są pomijane z góry.
+        n_md = len(md_tok)
+        etykiety = (collections.Counter(t for j, t in pominiete if j < n_md),
+                    collections.Counter(t for j, t in pominiete if j >= n_md))
+        odnosniki = [len(jedn.odnosniki), len(jedn.odnosniki_za)]
+        # przypis wydrukowany w zakresie, którego numer nie stoi tuż przed treścią: jeden zapas
+        # słowo tuż na granicy (odnośnik doklejony do ostatniego słowa jednostki:
+        # „(uchylony)⁵⁴⁾”) rozliczamy po stronie jednostki
+        def strona(p: int) -> int:
+            return int(p > granica or (p == granica and (znaczniki is None or znaczniki[p] != ODN)))
+
+        for p in range(pierwsza, za):
+            if wyjasnione[p] == POCZATEK_PRZYPISU:
+                odnosniki[strona(p)] += 1
+        niewyjasnione = []
+        for p in slad.get("doklejone", ()):
+            if odnosniki[strona(p)] > 0:
+                odnosniki[strona(p)] -= 1
+            else:
+                niewyjasnione.append(raw_tok[p])
+        for p in range(pierwsza, za):
+            if p in uzyte or wyjasnione[p]:
+                continue
+            strona_p = strona(p)
+            if etykiety[strona_p][raw_tok[p]] > 0:
+                etykiety[strona_p][raw_tok[p]] -= 1
+                continue
+            if (znaczniki is not None and znaczniki[p] in (ODN, ETYK)
+                    and odnosniki[strona_p] > 0):
+                odnosniki[strona_p] -= 1
+                continue
+            niewyjasnione.append(raw_tok[p])
         if len(niewyjasnione) <= _MAX_NIEWYJASNIONE:
             return WynikWiernosci(True)
         # drugie brzmienie tego samego artykułu stoi tuż za pierwszym: dopasowanie
@@ -636,6 +943,11 @@ class OdczytPDF:
     raw_tok: list[str]
     wyjasnienia: bytearray           # które słowa warstwy to nagłówki stron i przypisy
     md: str = ""                     # drzewo eli2md — do wyboru brzmień na inny dzień (na_dzien)
+    znaczniki: bytearray = dataclasses.field(default_factory=bytearray)  # ODN/ETYK słów warstwy
+
+    def wiernosc(self, jedn: Jednostka) -> WynikWiernosci:
+        """Kontrola jednostki na warstwie tekstowej tego odczytu."""
+        return wiernosc_pdftotext(jedn, self.raw_tok, self.wyjasnienia, znaczniki=self.znaczniki)
 
     def znajdz(self, klucz: str) -> list[Jednostka]:
         return [j for j in self.jednostki if j.klucz == klucz]
@@ -803,14 +1115,14 @@ async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = N
                 asyncio.to_thread(_warstwa, pdf_path, txt_path))
         przypisy = przypisy_md(md)
         jednostki, monotoniczne = jednostki_md(md, przypisy)
-        raw_tok = _tokeny_pdftotext(raw) if raw else []
-        wyjasnienia = wyjasnienia_warstwy(raw_tok, przypisy, pos.rstrip("U"))
+        raw_tok, znaczniki = _tokeny_warstwy(raw) if raw else ([], bytearray())
+        wyjasnienia = wyjasnienia_warstwy(raw_tok, przypisy, pos.rstrip("U"), znaczniki)
         wynik = OdczytPDF(ident=ident, url_pdf=url_pdf, sha256=sha,
                           data_tj=meta_tj.get("announcementDate") or "",
                           adres=meta_tj.get("displayAddress") or ident,
                           konwerter=wersja, pdftotext=wersja_pdftotext() if raw else None,
                           jednostki=jednostki, przypisy=przypisy, monotoniczne=monotoniczne,
-                          raw_tok=raw_tok, wyjasnienia=wyjasnienia, md=md)
+                          raw_tok=raw_tok, wyjasnienia=wyjasnienia, md=md, znaczniki=znaczniki)
         logger.info("odczyt pdf %s: artykulow=%d monotonicznie=%s pdftotext=%s",
                     ident, len(jednostki), monotoniczne, bool(raw))
         _odczyty[klucz] = wynik
@@ -825,11 +1137,30 @@ def porownaj_z_html(jedn: Jednostka, html_teksty: list[str]) -> str:
     nie ma w starszym tekście (dodany później)."""
     if not html_teksty:
         return "brak"
-    moje = "".join(tokeny(jedn.tekst))
+    moje = klucz_porownania(jedn.tekst)
     for h in html_teksty:
-        if "".join(tokeny(h)) == moje:
+        if klucz_porownania(h) == moje:
             return "identyczny"
     return "rozny"
+
+
+# wyrażenie liczbowe z tym, co zmienia jego wartość: znak, separator dziesiętny, ułamek, %/‰
+_LICZBA_RE = re.compile(r"(?:(?<![\w.,])[-−](?=\d))?\d+(?:[.,/]\d+)*(?:[ \u00a0]?[%‰])?")
+
+
+def klucz_porownania(s: str) -> str:
+    """Słowa sklejone bez odstępów (sklejki druku „niewięcej” = „nie więcej”), ale między
+    dwiema liczbami zostaje separator: „1,5%” i „15%” to nie to samo brzmienie (Astra).
+    Na końcu klucza — wyrażenia liczbowe ze znakiem, separatorem, ułamkiem i %/‰, które
+    tokenizacja gubi: „-5” ≠ „5”, „1/5” ≠ „1,5”, „1,5%” ≠ „1,5‰”."""
+    out: list[str] = []
+    for t in tokeny(s):
+        if out and _styk_cyfr(out[-1], t):
+            out.append(" ")
+        out.append(t)
+    bez_odn = _NOTKA_RE.sub(" ", _PRZYPIS_RE.sub(" ", s))
+    liczby = [re.sub(r"[ \u00a0]", "", m.group(0)).replace("−", "-") for m in _LICZBA_RE.finditer(bez_odn)]
+    return "".join(out) + "#" + "|".join(liczby)
 
 
 def slownik_html(html_teksty) -> set[str]:

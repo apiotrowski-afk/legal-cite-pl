@@ -1531,7 +1531,7 @@ async def _odpowiedz_tekst_u(info: dict, art: str, ustep: str | None, ref: str) 
     if not trafienia:
         return f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu.{_wskazowka_indeksu(art)}"
     jedn = trafienia[0]
-    w = pdf_tj.wiernosc_pdftotext(jedn, od.raw_tok, od.wyjasnienia) if od.raw_tok else None
+    w = od.wiernosc(jedn) if od.raw_tok else None
     if w is None or not w.ok:
         return (f"❌ {ref} {info['name']}: odczyt tekstu ujednoliconego nie przeszedł kontroli "
                 f"warstwy tekstowej PDF ({w.powod if w else 'brak pdftotext'}). Sprawdź: {url_pdf}")
@@ -1697,6 +1697,13 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                            "tekst jednolity drukuje kilka brzmień jednostki i z odnośników nie da "
                            "się ustalić, które obowiązuje (" + "; ".join(jedn.uwagi) + ")",
                            starszy_id)
+    # kilka całych brzmień artykułu, a przy którymś nie da się odczytać daty: wierność odczytu
+    # nie rozstrzyga, które obowiązuje — odmowa jak na ścieżce HTML (Astra, 6.12.2026)
+    if nieznane:
+        return _odmowa_pdf(info, ref, ident, adres, url_pdf,
+                           f"tekst jednolity drukuje {len(trafienia)} brzmienia artykułu, a przy "
+                           "co najmniej jednym nie da się odczytać daty wejścia w życie z odnośnika, "
+                           "więc nie wiadomo, które obowiązuje", starszy_id)
 
     # kontrola 1: starszy urzędowy HTML
     rel = pdf_tj.porownaj_z_html(jedn, html_teksty)
@@ -1704,17 +1711,24 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     zmieniajace = najnowszy.get("zmieniajace") or []
     # kontrola 2: warstwa tekstowa PDF drugim czytnikiem
     if od.raw_tok:
-        w = pdf_tj.wiernosc_pdftotext(jedn, od.raw_tok, od.wyjasnienia)
+        w = od.wiernosc(jedn)
         kontrola_pdf = "zaliczona" if w.ok else f"niezaliczona ({w.powod})"
     else:
         w = None
         kontrola_pdf = "niewykonana (brak pdftotext na serwerze)"
 
+    # Kontrola warstwy PDF obowiązuje także przy brzmieniu identycznym ze starszym HTML:
+    # starszy tekst nie dowodzi kompletności nowszego — odczyt, który zgubił końcówkę
+    # dopisaną nowelizacją, zgadza się ze starszym HTML i wyglądał jak „bez zmian” (Astra).
+    if w is None or not w.ok:
+        return _odmowa_pdf(info, ref, ident, adres, url_pdf,
+                           f"kontrola warstwy tekstowej PDF {kontrola_pdf}", starszy_id)
+
     if rel == "identyczny":
         # Dwa niezależne źródła dają te same słowa: podajemy tekst urzędowy
         # (HTML), a najnowszy t.j. potwierdza, że artykuł się nie zmienił.
         tekst = next(h for h in html_teksty
-                     if "".join(pdf_tj.tokeny(h)) == "".join(pdf_tj.tokeny(jedn.tekst)))
+                     if pdf_tj.klucz_porownania(h) == pdf_tj.klucz_porownania(jedn.tekst))
         zrodlo = "urzedowy_html"
         wiernosc = "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj"
         naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}; "
@@ -1722,9 +1736,6 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                     f"dostępnym tylko w PDF — odczyt {od.konwerter}, kontrola pdftotext: "
                     f"{kontrola_pdf})")
     else:
-        if w is None or not w.ok:
-            return _odmowa_pdf(info, ref, ident, adres, url_pdf,
-                               f"kontrola warstwy tekstowej PDF {kontrola_pdf}", starszy_id)
         if rel == "rozny":
             miedzy = _nowelizacje_miedzy(zmieniajace, data_html, od.data_tj)
             if jedn.odnosniki:
@@ -1778,9 +1789,6 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         if przyszle:
             uwagi += (" Kolejne wchodzi w życie "
                       + ", ".join(f"{d:%d.%m.%Y}" for d in sorted(przyszle)) + ".")
-        if nieznane:
-            uwagi += (" Przy co najmniej jednym brzmieniu nie udało się odczytać daty "
-                      "wejścia w życie z odnośnika — sprawdź odnośniki w Dz.U.")
 
     znacznik = "📜" if zrodlo == "urzedowy_html" else "📄"
     cytuj = (f"tekst urzędowy, t.j. {starszy_id}, potwierdzony w {adres}"

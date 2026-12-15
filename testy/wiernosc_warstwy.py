@@ -70,9 +70,13 @@ def sprawdz(ok: bool, opis: str) -> None:
     print("ok " if ok else "ZLE", opis)
 
 
+# odnośniki przy artykułach — jak w odczycie eli2md („Art. 2.[^2] Sąd…”)
+ODNOSNIKI = {"2": ["2"], "4": ["3"], "5": ["4"]}
+
+
 def jednostka(tekst: str) -> pdf_tj.Jednostka:
     num = tekst.split()[1].rstrip(".")
-    return pdf_tj.Jednostka(num, num, pdf_tj._rozdziel_indeksy(tekst), [], None)
+    return pdf_tj.Jednostka(num, num, pdf_tj._rozdziel_indeksy(tekst), ODNOSNIKI.get(num, []), None)
 
 
 def bez(tekst: str, slowo: str) -> str:
@@ -84,8 +88,8 @@ przypisy = pdf_tj.przypisy_md(MD_PRZYPISY)
 sprawdz("dyrektywę o bojach" in przypisy["4"] and przypisy["5"] == "Utracił moc.",
         "przypisy_md: wszystkie akapity przypisu, następny przypis osobno")
 
-raw = pdf_tj._tokeny_pdftotext(WARSTWA)
-maska = pdf_tj.wyjasnienia_warstwy(raw, przypisy, POS)
+raw, znaczniki = pdf_tj._tokeny_warstwy(WARSTWA)
+maska = pdf_tj.wyjasnienia_warstwy(raw, przypisy, POS, znaczniki)
 wyjasnione = {raw[i] for i in range(len(raw)) if maska[i]}
 tresc = [raw[i] for i in range(len(raw)) if not maska[i] and not raw[i].isdigit()]
 sprawdz(sum(1 for i in range(len(raw) - 1) if raw[i] == "dziennik" and maska[i]) == 5,
@@ -99,7 +103,7 @@ sprawdz(not ({"dodany", "brzmieniu", "dyrektywę", "dziennik"} & set(tresc)),
 
 
 def kontrola(tekst: str) -> bool:
-    return pdf_tj.wiernosc_pdftotext(jednostka(tekst), raw, maska).ok
+    return pdf_tj.wiernosc_pdftotext(jednostka(tekst), raw, maska, znaczniki=znaczniki).ok
 
 
 for art in (A1, A2, A3, A4, A5, A6):

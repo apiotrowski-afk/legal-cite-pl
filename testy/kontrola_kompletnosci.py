@@ -1,0 +1,220 @@
+"""Kontrola warstwy PDF: ucięta końcówka, liczby i porównania liczbowe — bez sieci.
+
+Przegląd Astry (1.12.2026) i pomiar na t.j. ustawy o finansach publicznych (392 artykuły)
+pokazały, że kontrola przepuszczała odczyt z uciętą końcówką (377/377), bez liczby
+(236/351), z liczbą bez ostatniej cyfry (211/383) i z „1,5” zamiast „15” (5/5), a „5” mogło
+przejść jako „50” (cyfry doklejone do liczby brane za odnośnik). Ten test trzyma te klasy
+na warstwie fikcyjnej (pozycja 999). Nie wymaga eli2md.
+
+    python testy/kontrola_kompletnosci.py
+"""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from legal_cite import na_dzien, pdf_tj
+
+POS = "999"
+P1 = "Dodany przez art. 3 ustawy o latarniach morskich."
+MD_PRZYPISY = f"[^1]: {P1}\n"
+
+A1 = ("Art. 1. Kto w terminie 30 dni nie złoży wniosku, podlega karze nie wyższej niż 1,5% "
+      "rocznego obrotu.")
+A2 = "Art. 2. Termin wynosi 5 lat od dnia 20 marca."
+A3 = "Art. 3. Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia."
+A9 = "Art. 9. Stosuje się pkt 10–20 przepisu o latarniach."
+
+WARSTWA = "\n".join([
+    "Dziennik Ustaw", "– 1 –", "Poz. 999",
+    A1,
+    "Rozdział 2", "Przepisy końcowe",
+    # odnośnik doklejony do oznaczenia artykułu, numer przypisu na początku jego wiersza
+    "Art. 2.1) Termin wynosi 5 lat od dnia 20 marca.",
+    "1) " + P1,
+    "\fDziennik Ustaw", "– 2 –", "Poz. 999",
+    A3,
+])
+# osobna warstwa: numer odnośnika doklejony do liczby („pkt 10–20⁵⁾” → „205)”)
+WARSTWA_9 = "\n".join(["Dziennik Ustaw", "– 1 –", "Poz. 999",
+                       "Art. 9. Stosuje się pkt 10–205) przepisu o latarniach.", "5) " + P1])
+
+bledy = 0
+
+
+def sprawdz(ok: bool, opis: str) -> None:
+    global bledy
+    bledy += not ok
+    print("ok " if ok else "ZLE", opis)
+
+
+przypisy = pdf_tj.przypisy_md(MD_PRZYPISY)
+raw, znaczniki = pdf_tj._tokeny_warstwy(WARSTWA)
+maska = pdf_tj.wyjasnienia_warstwy(raw, przypisy, POS, znaczniki)
+
+# kontekst za jednostką — tak, jak buduje go jednostki_md z drzewa eli2md
+KONTEKST = {"1": ("Rozdział 2 Przepisy końcowe " + A2, False), "2": (A3, False), "3": ("", True)}
+ODNOSNIKI = {"2": ["1"]}
+ODNOSNIKI_ZA = {"1": ["1"]}      # odnośnik przy „Art. 2.” stoi w kontekście art. 1
+
+
+def jednostka(tekst: str) -> pdf_tj.Jednostka:
+    num = tekst.split()[1].rstrip(".")
+    kontekst, koniec = KONTEKST.get(num, ("", False))
+    kontekst = " ".join(pdf_tj.tokeny(kontekst, opcjonalne=True)[:pdf_tj._KONTEKST_SLOW + 6])
+    return pdf_tj.Jednostka(num, num, pdf_tj._rozdziel_indeksy(tekst), ODNOSNIKI.get(num, []),
+                            None, kontekst_za=kontekst, odnosniki_za=ODNOSNIKI_ZA.get(num, []),
+                            koniec_dokumentu=koniec)
+
+
+def kontrola(tekst: str, warstwa=(raw, maska, znaczniki), jedn=None) -> bool:
+    r, m, z = warstwa
+    return pdf_tj.wiernosc_pdftotext(jedn or jednostka(tekst), r, m, znaczniki=z).ok
+
+
+def bez_konca(tekst: str, n: int) -> str:
+    slowa = tekst.rstrip(".").split()
+    return " ".join(slowa[:-n]) + "."
+
+
+# _kontekst_za na drzewie jak z eli2md: nagłówek wpięty w ostatni artykuł rozdziału (ogon
+# węzła), potem następny artykuł — tylko jego początek i tylko odnośniki z tego początku
+WEZLY = [
+    {"type": "art", "num": "1", "text": "Pierwszy.", "children": [
+        {"type": "heading", "label": "Rozdział 2", "text": "Przepisy końcowe"}]},
+    {"type": "art", "num": "2", "text": "Termin[^1] wynosi pięć lat od dnia ogłoszenia ustawy "
+                                         "i nie ulega przedłużeniu[^2] ani skróceniu."},
+]
+kz, odn_kz, koniec_kz = pdf_tj._kontekst_za(WEZLY, 0, "art", [WEZLY], 0, [None])
+sprawdz(kz.startswith("rozdział 2 przepisy końcowe art 2 termin") and len(kz.split()) == 4 + pdf_tj._KONTEKST_SLOW,
+        "kontekst: ogon węzła („Rozdział 2”) i 10 słów następnego artykułu")
+sprawdz(odn_kz == ["1"] and not koniec_kz, "kontekst: odnośnik tylko z dopasowanego początku")
+sprawdz(pdf_tj._kontekst_za(WEZLY, 1, "art", [WEZLY], 0, [None]) == ("", [], True),
+        "kontekst: za ostatnim artykułem bez załączników — koniec dokumentu")
+
+# nagłówki stron i przypis
+sprawdz(all(maska[i] for i in range(len(raw)) if raw[i] in ("dziennik", "ustaw", "poz")),
+        "nagłówki stron rozpoznane")
+k = raw.index("dodany")
+sprawdz(maska[k] == 1 and maska[k - 1] and raw[k - 1] == "1",
+        "przypis i jego numer z początku wiersza („1) Dodany…”) rozpoznane; numer na miejscu — bez zapasu")
+k30 = raw.index("30")
+sprawdz(not maska[k30], "liczba w treści nie jest brana za numer strony ani przypisu")
+
+for art in (A1, A2, A3):
+    sprawdz(kontrola(art), f"wierny odczyt przechodzi: {art[:45]}…")
+
+# ucięta końcówka: słowa zostają w warstwie przed nagłówkiem rozdziału / następną jednostką
+sprawdz(not kontrola(bez_konca(A1, 1)), "art. 1 bez ostatniego słowa (przed „Rozdział 2”) → odmowa")
+sprawdz(not kontrola(bez_konca(A1, 3)), "art. 1 bez 3 ostatnich słów → odmowa")
+sprawdz(not kontrola(bez_konca(A2, 1)), "art. 2 bez ostatniego słowa (przed art. 3) → odmowa")
+sprawdz(not kontrola(bez_konca(A3, 2)), "art. 3 (ostatni w akcie) bez 2 ostatnich słów → odmowa")
+
+# liczby
+sprawdz(not kontrola(A1.replace("terminie 30 dni", "terminie dni")), "art. 1 bez „30” → odmowa")
+sprawdz(not kontrola(A1.replace("30 dni", "3 dni")), "art. 1 z „3” zamiast „30” → odmowa")
+sprawdz(not kontrola(A1.replace("1,5%", "15%")), "art. 1 z „15%” zamiast „1,5%” → odmowa")
+sprawdz(not kontrola(A2.replace("5 lat", "50 lat")), "art. 2 z „50” zamiast „5” → odmowa")
+sprawdz(not kontrola(A2.replace("20 marca", "marca")), "art. 2 bez „20” → odmowa")
+sprawdz(not kontrola(A3.replace("14 dni", "dni")), "art. 3 bez „14” → odmowa")
+
+# doklejony numer odnośnika: „205)” = „20” + odnośnik 5 — tylko ze znacznikiem warstwy
+raw9, zn9 = pdf_tj._tokeny_warstwy(WARSTWA_9)
+m9 = pdf_tj.wyjasnienia_warstwy(raw9, pdf_tj.przypisy_md(f"[^5]: {P1}\n"), POS, zn9)
+w9 = (raw9, m9, zn9)
+j9 = pdf_tj.Jednostka("9", "9", A9, ["5"], None, koniec_dokumentu=True)
+sprawdz(kontrola("", w9, j9), "„pkt 10–20⁵⁾” (warstwa „205)”) przechodzi jako „20” + odnośnik")
+raw50, zn50 = pdf_tj._tokeny_warstwy(WARSTWA_9.replace("10–205)", "10–20 50"))
+m50 = pdf_tj.wyjasnienia_warstwy(raw50, pdf_tj.przypisy_md(f"[^5]: {P1}\n"), POS, zn50)
+sprawdz(not kontrola("", (raw50, m50, zn50), j9), "liczba bez znacznika odnośnika nie jest odnośnikiem → odmowa")
+
+# indeks górny sklejony w warstwie z numerem („Art. 6¹.” → „61”) wolno złączyć, zwykłej liczby nie
+md61 = pdf_tj.tokeny(pdf_tj._rozdziel_indeksy("Art. 6¹. Rozpowszechnianie"), opcjonalne=True)
+sprawdz(pdf_tj._dopasuj(md61, pdf_tj.tokeny("Art. 61. Rozpowszechnianie"), 0, 5) is not None,
+        "„Art. 6¹.” wobec warstwy „Art. 61.” — dopasowane")
+sprawdz(pdf_tj._dopasuj(pdf_tj.tokeny("art 6 1 rozpowszechnianie", opcjonalne=True),
+                        pdf_tj.tokeny("art 61 rozpowszechnianie"), 0, 5) is None,
+        "„6 1” (bez indeksu) wobec „61” — nie dopasowane")
+
+# porównanie brzmień (HTML, na dzień)
+kp = pdf_tj.klucz_porownania
+sprawdz(kp("nie wyższej niż 1,5% obrotu") != kp("nie wyższej niż 15% obrotu"),
+        "klucz porównania: „1,5%” ≠ „15%”")
+sprawdz(kp("art. 5 ust. 10") != kp("art. 51 ust. 0"), "klucz porównania: granice liczb zostają")
+sprawdz(kp("nie więcej niż") == kp("niewięcej niż"), "klucz porównania: sklejka druku „niewięcej” = „nie więcej”")
+sprawdz(kp("stawka 1,5%") != kp("stawka 1/5%") and kp("zmiana o -5 punktów") != kp("zmiana o 5 punktów")
+        and kp("1,5%") != kp("1,5‰"), "klucz porównania: znak, ułamek i ‰ zostają (Astra 11)")
+sprawdz(kp("art. 10–20 ust. 1") == kp("art. 10–20 ust. 1[^3]"), "klucz porównania: odnośnik [^n] nie jest liczbą")
+sprawdz(not na_dzien._taki_sam("Art. 1. Kara 1,5%.", "Art. 1. Kara 15%."), "na dzień: „1,5%” ≠ „15%”")
+
+# A → B → A: nowelizacja nieprzeczytana albo wymieniająca artykuł może go zmienić
+nowela = {"wymienia": None, "uchyla": False, "calosciowa": False}
+sprawdz(na_dzien._dotyka(nowela), "nowelizacja nieprzeczytana może dotknąć artykułu")
+sprawdz(not na_dzien._dotyka(dict(nowela, wymienia=False)), "przeczytana i bez wzmianki — nie dotyka")
+sprawdz(na_dzien._dotyka(dict(nowela, wymienia=False, calosciowa=True)), "całościowa — dotyka")
+
+# Kontrprzykłady z przeglądu Astry (6.12.2026) — każdy uszkodzony odczyt ma dać odmowę,
+# a wierny (gdy podany) przejść.
+N1 = "Dziennik Ustaw\n– 1 –\nPoz. 999\n"
+
+
+def przypadek(warstwa: str, przypisy_md: str, odczyt: str, odnosniki=(), kontekst="",
+              koniec=True) -> bool:
+    r, z = pdf_tj._tokeny_warstwy(N1 + warstwa)
+    m = pdf_tj.wyjasnienia_warstwy(r, pdf_tj.przypisy_md(przypisy_md), POS, z)
+    num = odczyt.split()[1].rstrip(".")
+    j = pdf_tj.Jednostka(num, num, pdf_tj._rozdziel_indeksy(odczyt), list(odnosniki), None,
+                         kontekst_za=kontekst, koniec_dokumentu=koniec)
+    return pdf_tj.wiernosc_pdftotext(j, r, m, znaczniki=z).ok
+
+
+# 1. etykieta „a)” następnego artykułu nie wyjaśnia zgubionego „a” w tym artykule
+W = ("Art. 1. Organ wyznacza termin, a strona składa wniosek.\n"
+     "Art. 2. Warunki: wniosek składa się w formie pisemnej w terminie ustawowym.\na)")
+KT = "art 2 warunki \x01a wniosek składa się w formie pisemnej"
+sprawdz(przypadek(W, "", "Art. 1. Organ wyznacza termin, a strona składa wniosek.", kontekst=KT, koniec=False),
+        "Astra 1: wierny odczyt z etykietą w kontekście przechodzi")
+sprawdz(not przypadek(W, "", "Art. 1. Organ wyznacza termin, strona składa wniosek.", kontekst=KT, koniec=False),
+        "Astra 1: etykieta kontekstu nie wyjaśnia zgubionego „a” → odmowa")
+# 6. połowa wyrazu z zamaskowanego przypisu nie skleja się z treścią („nie” + „Złożony”)
+P_Z = "Złożony przed wejściem w życie ustawy."
+W = f"Art. 1. Wniosek nie\n{P_Z}\nDziennik Ustaw\n– 2 –\nPoz. 999\npodlega opłacie."
+sprawdz(not przypadek(W, f"[^1]: {P_Z}\n", "Art. 1. Wniosek niezłożony podlega opłacie."),
+        "Astra 6: „nie” + słowo przypisu ≠ „niezłożony” → odmowa")
+# 5a. liczba za przypisem bez liczb nie należy do przypisu
+P_D = "Dodany przez ustawę."
+W = f"Art. 1. Termin wynosi\n1) {P_D}\n30\nDziennik Ustaw\n– 2 –\nPoz. 999\ndni."
+sprawdz(przypadek(W, f"[^1]: {P_D}\n", "Art. 1. Termin wynosi 30 dni."), "Astra 5a: wierny odczyt przechodzi")
+sprawdz(not przypadek(W, f"[^1]: {P_D}\n", "Art. 1. Termin wynosi dni."),
+        "Astra 5a: „30” za przypisem bez liczb to treść → odmowa")
+# 5c. numer strony tylko oczekiwany (2), nie dowolna liczba za „Dziennik Ustaw”
+W = "Art. 1. Termin wynosi\nDziennik Ustaw\n30\ndni.\nPoz. 999"
+sprawdz(not przypadek(W, "", "Art. 1. Termin wynosi dni."), "Astra 5c: „30” to nie numer strony 2 → odmowa")
+# 5d. pojedyncza data w wierszu to treść, nie stopka
+W = "Art. 1. Termin upływa dnia\n2026-12-31\ni nie ulega przedłużeniu."
+sprawdz(not przypadek(W, "", "Art. 1. Termin upływa dnia i nie ulega przedłużeniu."),
+        "Astra 5d: data w treści (raz w dokumencie) nie jest stopką → odmowa")
+# 3. „20)” to nie „2” + odnośnik „0”
+W = "Art. 1. Stosuje się przepisy (art. 10–20) odpowiednio."
+sprawdz(not przypadek(W, "", "Art. 1. Stosuje się przepisy (art. 10–2) odpowiednio."),
+        "Astra 3: „10–20)” nie przechodzi jako „10–2” + odnośnik → odmowa")
+# 4. odnośnik i numer przypisu na miejscu nie dają drugiego zapasu na zgubione „2”
+W = f"Art. 1.1) Stosuje się pkt 2)\ni przepisy ogólne.\n1) {P_D}"
+sprawdz(not przypadek(W, f"[^1]: {P_D}\n", "Art. 1. Stosuje się pkt i przepisy ogólne.", odnosniki=["1"]),
+        "Astra 4: zgubione „2” nie jest pokryte zapasem odnośników → odmowa")
+
+# runda 2: dwa pełne słowa warstwy nie potwierdzają jednego słowa odczytu bez dowodu łamania
+W = "Art. 1. Limit wynosi sto złotych. Ponad to nie wypłaca się świadczeń."
+sprawdz(not przypadek(W, "", "Art. 1. Limit wynosi sto złotych. Ponadto nie wypłaca się świadczeń."),
+        "Astra r2/1: „Ponad to” w warstwie nie potwierdza „Ponadto” → odmowa")
+W = "Art. 1. Wynagrodzenie wypłaca się co miesiąc w wysoko-\nści ustalonej w umowie."
+sprawdz(przypadek(W, "", "Art. 1. Wynagrodzenie wypłaca się co miesiąc w wysokości ustalonej w umowie."),
+        "wyraz złamany łącznikiem na końcu wiersza nadal przechodzi")
+
+try:
+    pdf_tj.wiernosc_pdftotext(jednostka(A1), raw, maska, znaczniki=bytearray(3))
+    sprawdz(False, "znaczniki innej długości niż warstwa — brak błędu")
+except TypeError:
+    sprawdz(True, "znaczniki innej długości niż warstwa → TypeError")
+
+print("\nwszystko OK" if not bledy else f"\nbłędów: {bledy}")
+sys.exit(1 if bledy else 0)
