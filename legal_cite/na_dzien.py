@@ -31,6 +31,7 @@ import logging
 import re
 import subprocess
 import time
+import unicodedata
 
 import httpx
 
@@ -247,31 +248,45 @@ def _numer(art: str) -> str | None:
             rf'(?![\d\w\[{_SUP}])')
 
 
-# wyliczenie artykułów po „art.”/„art. art.”: „art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 6¹ i 6²”
-_NR_ART = r'\d+[a-z]{0,3}(?:\s?[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[\d+[a-z]*\])?'
-_WYLICZENIE_ART_RE = re.compile(
-    rf'(?<![\w.])art\.\s*(?:art\.\s*)?({_NR_ART}(?:\s*(?:,|\bi\b|\boraz\b|\blub\b|[–-])\s*{_NR_ART})*)', re.I)
+# wyliczenie artykułów po „art.”/„art. art.”: „art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 6¹ i 6²”,
+# „art. 1 i 6[1]”, „art. 1 i 6 1” (indeks po zdjęciu znaczników HTML), „art. 6¹ᵃ”
+_SUP = "¹²³⁴⁵⁶⁷⁸⁹⁰ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"
+_SEP_ART = r'(?:,|\bi\b|\boraz\b|\blub\b|[–-])'
+_NR_ART = rf'\d+[a-z]{{0,3}}(?:\s?[{_SUP}]+|\[\d+[a-z]*\]|\s\d+[a-z]?(?=\s*(?:{_SEP_ART}|\s|$)))?'
+_WYLICZENIE_ART_RE = re.compile(rf'(?<![\w.])art\.\s*(?:art\.\s*)?({_NR_ART}(?:\s*{_SEP_ART}\s*{_NR_ART})*)', re.I)
+
+
+def _kanon_art(x: str) -> str:
+    """Jedna postać numeru artykułu do porównań: „6¹” = „6[1]” = „6 1” = „6^1” → „6_1”,
+    „6¹ᵃ” = „6[1a]” → „6_1a”, „12a” → „12a” (zwykły „61” zostaje „61”)."""
+    x = x.strip().lower()
+    m = re.fullmatch(rf'(\d+[a-z]{{0,3}})(?:\s?([{_SUP}]+)|\[(\d+[a-z]*)\]|\^(\d+[a-z]*)|\s(\d+[a-z]?))?', x)
+    if not m:
+        return x
+    indeks = m.group(2) and unicodedata.normalize("NFKC", m.group(2)) or m.group(3) or m.group(4) or m.group(5)
+    return f"{m.group(1)}_{indeks}" if indeks else m.group(1)
 
 
 def _wymienia(segment: str, art: str) -> bool:
     """Czy nowelizacja wymienia artykuł: „art. 118”, zakres „art. 12–15” albo wyliczenie
-    „w art. 1 i 2”, „art. 5, 7–9 oraz 12a” (wyliczenia nie było — przegląd Astry 15.12:
-    „art. 1 i 2” dawało dla art. 2 „nie wymienia”, a to wykluczało A → B → A)."""
+    „w art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 1 i 6[1]” (przegląd Astry 15.12: bez
+    wyliczeń „art. 1 i 2” dawało dla art. 2 „nie wymienia”, a to wykluczało A → B → A)."""
     numer = _numer(art)
     if not numer:
         return False
     if re.search(rf'(?<![\w.])art\.\s*{numer}', segment, re.I):
         return True
+    cel = _kanon_art(art)
     calkowity = int(art) if re.fullmatch(r'\d+', art) else None
     for m in _WYLICZENIE_ART_RE.finditer(segment):
-        czesci = re.split(r'\s*(,|\bi\b|\boraz\b|\blub\b|[–-])\s*', m.group(1))
+        czesci = re.split(rf'\s*({_SEP_ART})\s*', m.group(1), flags=re.I)
         pozycje, separatory = czesci[0::2], czesci[1::2]
         for i, poz in enumerate(pozycje):
-            if re.fullmatch(rf'(?:{numer})\s*', poz.strip() + " ") or re.fullmatch(numer, poz.strip()):
+            if _kanon_art(poz) == cel:
                 return True
-            # zakres „7–9”: artykuł bez litery między granicami
+            # zakres „7–9”: artykuł bez litery i indeksu między granicami
             if (i > 0 and separatory[i - 1] in "–-" and calkowity is not None
-                    and pozycje[i - 1].isdigit() and poz.isdigit()
+                    and pozycje[i - 1].strip().isdigit() and poz.strip().isdigit()
                     and int(pozycje[i - 1]) <= calkowity <= int(poz)):
                 return True
     return False
@@ -943,8 +958,9 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     if (nast and stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)
             and (not any(_dotyka(p) for p in do_dnia) or not any(_dotyka(p) for p in po_dniu))):
         return wynik(f"potwierdzone — artykuł brzmi tak samo w tym tekście i w kolejnym "
-                     f"({_zrodlo(nast)}), a po jednej stronie tego dnia żadna nowelizacja z okresu "
-                     "nie mogła go dotknąć (przeczytane, nie wymieniają go ani nie zmieniają całej ustawy).",
+                     f"({_zrodlo(nast)}), a po jednej stronie tego dnia w żadnej nowelizacji z okresu "
+                     "nie rozpoznano zmiany tego artykułu (treść przeczytana; rozpoznanie wzmianek "
+                     "o artykule jest heurystyczne).",
                      "potwierdzone_identyczne_w_kolejnym_tj", baza, stan_b, tekst_b)
     if (nast and stan_b == stan_n and stan_b in ("brak", "nie_obowiazuje")
             and (not any(_dotyka(p) for p in do_dnia) or not any(_dotyka(p) for p in po_dniu))):
@@ -979,8 +995,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                  or not any(_dotyka(p) for p in pozniej if p["data"] > dzien))):
         return wynik(f"potwierdzone — {_adres(ostatnia['id'])} (w życie {ostatnia['data']:%d.%m.%Y}, przed tym "
                      f"dniem) nadała {ref} całe nowe brzmienie, a kolejny tekst ({_zrodlo(nast)}) ma to samo "
-                     "brzmienie, a po jednej stronie tego dnia żadna późniejsza nowelizacja nie mogła go "
-                     "dotknąć.",
+                     "brzmienie, a po jednej stronie tego dnia w żadnej późniejszej nowelizacji nie "
+                     "rozpoznano zmiany tego artykułu (rozpoznanie jest heurystyczne).",
                      "potwierdzone_brzmieniem_z_nowelizacji", nast, stan_n, tekst_n)
     # „Ustalone z treści nowelizacji” też nie może pomijać nowelizacji nieprzeczytanych: brzmienie
     # z kolejnego tekstu tylko gdy po dniu nic nie mogło artykułu zmienić (cofnąć), brzmienie

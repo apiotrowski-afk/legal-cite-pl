@@ -166,11 +166,15 @@ ODN = 1    # numer odnośnika przy tekście: „5a)1) zasobach”, „z późn. 
 ETYK = 2   # numer w osobnym wierszu „4)” — etykieta punktu albo numer przypisu u dołu strony
 WIERSZ = 3  # numer na początku wiersza z tekstem „103) Ze zmianą…” — punkt albo przypis
 STOPKA = 4  # stopka strony tekstu ujednoliconego: sama data „2015-01-07” w wierszu
+STRONA = 5  # numer strony Dz.U./M.P. w osobnym wierszu, w myślnikach: „– 41 –”
+# po końcu strony (\f) tekstu ujednoliconego KS: „©Kancelaria Sejmu⏎⏎s. 3/56”
+_STOPKA_KS_RE = re.compile(r"\f\s*©\s*Kancelaria Sejmu\s+s\.\s*\d+/\d+")
 _ZNACZNIK_RE = re.compile(r"(?P<odn>(?<=[^\s\d(])\d{1,3}(?=\))|(?<=\S[ \t])\d{1,3}(?=\)[.,;:]?[ \t]*$)"
                           r"|(?<=\d\) )\d{1,3}(?=\)))"
                           r"|(?P<etyk>(?m:^)\d{1,3}(?=\)[ \t]*$))"
                           r"|(?P<wiersz>(?m:^)\d{1,3}(?=\)[ \t]+\S))"
-                          r"|(?P<stopka>(?m:^)\d{4}-\d{2}-\d{2}(?:[ \t]+\d{4}-\d{2}-\d{2})*(?=[ \t]*$))", re.M)
+                          r"|(?P<stopka>(?m:^)\d{4}-\d{2}-\d{2}(?:[ \t]+\d{4}-\d{2}-\d{2})*(?=[ \t]*$))"
+                          r"|(?<=–)[ \t]*(?P<strona>\d{1,4})(?=[ \t]*–[ \t]*$)", re.M)
 
 
 def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
@@ -194,12 +198,15 @@ def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
         if m.group("stopka"):
             t = tokeny(m.group(0))
             out += t
-            # stopka: data powtarzająca się na stronach i stojąca na samym dole strony (za nią
-            # tylko koniec strony \f albo koniec tekstu); sama częstość nie wystarcza — trzy
-            # takie same daty w treści artykułu to treść (Astra 15.12)
-            dol = raw[m.end():m.end() + 40].lstrip(" \t\n")
-            stopka = daty[m.group(0)] >= 3 and (dol.startswith("\f") or not dol)
+            # stopka tekstu ujednoliconego Kancelarii Sejmu: data na dole strony, a za końcem
+            # strony nagłówek „©Kancelaria Sejmu s. N/M”. Sama data przed końcem strony (nawet
+            # powtórzona) może być treścią przepisu (Astra 15.12) — bez tego układu nie maskujemy.
+            dalej = raw[m.end():].lstrip(" \t\n")
+            stopka = daty[m.group(0)] >= 3 and bool(_STOPKA_KS_RE.match(dalej))
             znaczniki += bytes([STOPKA if stopka else 0]) * len(t)
+        elif m.group("strona"):
+            out.append(m.group("strona"))
+            znaczniki.append(STRONA)
         else:
             out.append(m.group(0))
             znaczniki.append(ODN if m.group("odn") else ETYK if m.group("etyk") else WIERSZ)
@@ -721,6 +728,8 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str,
         for x in range(n):
             if znaczniki[x] == STOPKA:
                 maska[x] = naglowki[x] = 1
+                if x == 0 or znaczniki[x - 1] != STOPKA:
+                    poczatek_bloku[x] = 1     # przypis tuż nad stopką kończy się na niej
     # Numer strony: strony idą kolejno, więc maskujemy tylko OCZEKIWANY numer — pdftotext
     # wstawia przed nim numery przypisów i inne słowa („Dziennik Ustaw 9) – 21 – Poz.”,
     # „Dziennik Ustaw 5) uchylony 6) uchylony – 87 – Poz.”). Dowolna liczba przed „Poz.”
@@ -734,10 +743,16 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str,
         oczekiwane = {str(poprzednia + 1)} if poprzednia is not None else set()
         if przes:
             oczekiwane.add(str(i + przes.most_common(1)[0][0]))
-        # numer stoi między „Dziennik Ustaw” a „Poz.”, tuż przed nagłówkiem albo tuż za „Poz. N”
-        miejsca = [*range(k + 2, q), k - 1, q + 2]
+        # numer tylko między „Dziennik Ustaw” a „Poz.”: liczba tuż przed nagłówkiem albo tuż za
+        # nim może być treścią („Poz. 999⏎2 dni.” — Astra 15.12)
+        miejsca = range(k + 2, q)
         x = next((x for x in miejsca if 0 <= x < n and not maska[x] and raw_tok[x] in oczekiwane),
                  None)
+        # numer zapisany jak numer strony („– 41 –” w osobnym wierszu) tuż przed nagłówkiem
+        # albo tuż za „Poz. N” — rozpoznany po zapisie warstwy, nie po samej pozycji
+        if x is None and znaczniki is not None:
+            x = next((x for x in (k - 1, q + 2) if 0 <= x < n and not maska[x]
+                      and znaczniki[x] == STRONA), None)
         if x is not None:
             maska[x] = naglowki[x] = 1
             if x == k - 1:              # nagłówek zaczyna się numerem: tu kończy się blok przypisów
@@ -821,6 +836,37 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str,
     return maska
 
 
+def _drugi_poczatek(kontekst: list[str], raw_tok: list[str], start: int, za: int,
+                    max_przerwa: int, wyjasnione: bytearray, znaczniki: bytearray | None) -> bool:
+    """Czy pierwsze słowa kontekstu (nagłówek i początek następnej jednostki) stoją w warstwie
+    jeszcze raz, w zasięgu max_przerwa za pierwszym dopasowaniem — słowo po słowie, z pominięciem
+    tylko nagłówków stron i przypisów. Bierzemy 8 słów bez indeksów: krótszy wzorzec albo
+    luźne dopasowanie trafiałyby w zwykłe odesłania („art. 18¹ § 1”)."""
+    # numer następnej jednostki zostaje we wzorcu także wtedy, gdy w odczycie jest opcjonalny
+    # („§ 3.” w rozporządzeniu): bez niego wzorcem byłyby same słowa treści, które
+    # w rozporządzeniach powtarzają się w kolejnych paragrafach („stawki minimalne wynoszą…”)
+    wzor = [kontekst[0].lstrip(OPC)] if kontekst[0].startswith(OPC) else []
+    wzor += [t for t in kontekst[len(wzor):] if not t.startswith(OPC)][:8 - len(wzor)]
+    if len(wzor) < 8:
+        return False
+    koniec = min(len(raw_tok), za + max_przerwa)
+    for k in range(start + 1, koniec):
+        if raw_tok[k] != wzor[0] or wyjasnione[k]:
+            continue
+        i, j = k, 0
+        while i < len(raw_tok) and j < len(wzor):
+            if wyjasnione[i]:
+                i += 1
+                continue
+            if raw_tok[i] != wzor[j]:
+                break
+            i += 1
+            j += 1
+        if j == len(wzor):
+            return True
+    return False
+
+
 def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearray,
                        max_przerwa: int = _MAX_PRZERWA,
                        znaczniki: bytearray | None = None) -> WynikWiernosci:
@@ -874,6 +920,16 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
             najlepszy = najlepszy or WynikWiernosci(False, powod)
             continue
         pierwsza, za, pozycje = wynik
+        # Początek następnej jednostki dopasował się, ale ten sam początek stoi w warstwie
+        # jeszcze raz niedaleko dalej: pierwsze trafienie może być cytatem wewnątrz artykułu
+        # (przepis zmieniający), a ucięta reszta artykułu — za nim. Granicy nie da się wtedy
+        # ustalić z samej kolejności słów, więc odmawiamy (Astra 15.12).
+        if kontekst and _drugi_poczatek(kontekst, raw_tok, slad.get("kontekst", za), za,
+                                        max_przerwa, wyjasnione, znaczniki):
+            najlepszy = najlepszy or WynikWiernosci(
+                False, "granica jednostki niejednoznaczna: początek następnej jednostki występuje "
+                       "w warstwie tekstowej PDF dwa razy (np. cytat w przepisie zmieniającym)")
+            continue
         # Zakres jednostki sięga do PIERWSZEGO słowa dopasowanego do kontekstu, nie do końca
         # dopasowania odczytu: słowa uciętej końcówki leżą właśnie w tej luce i nie mogą
         # korzystać z etykiet następnej jednostki (Astra 15.12: zgubione ostatnie „a”
@@ -1168,7 +1224,7 @@ def klucz_porownania(s: str) -> str:
             out.append(" ")
         out.append(t)
     # indeksy górne i zapis „6[1]” jak w tokeny(): „art. 6¹” = „art. 6[1]” = „art. 6 1”
-    bez_odn = _NOTKA_RE.sub(" ", _PRZYPIS_RE.sub(" ", s))
+    bez_odn = re.sub(r"\s+", " ", _NOTKA_RE.sub(" ", _PRZYPIS_RE.sub(" ", s)))
     bez_odn = re.sub(r"\[(\d+[a-z]*)\]", r" \1", bez_odn)
     bez_odn = unicodedata.normalize("NFKC", _rozdziel_indeksy(bez_odn)).replace(OPC, " ")
     liczby = [re.sub(r"[ \u00a0]", "", m.group(0)).replace("−", "-") for m in _LICZBA_RE.finditer(bez_odn)]

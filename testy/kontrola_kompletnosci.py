@@ -222,17 +222,39 @@ W = ("Art. 1. Termin pierwszy:\n2026-12-31\nTermin drugi:\n2026-12-31\nTermin tr
      "Terminy nie ulegają przedłużeniu.")
 sprawdz(not przypadek(W, "", "Art. 1. Termin pierwszy: Termin drugi: Termin trzeci: Terminy nie ulegają przedłużeniu."),
         "bramka r3/2: trzy daty w treści nie są stopką → odmowa")
-# stopka na dole stron (data, potem koniec strony) jest wyjaśniona
-W = ("Art. 1. Pierwsze zdanie przepisu\n\n2015-01-07\n\fdrugie zdanie przepisu\n\n2015-01-07\n\f"
-     "trzecie zdanie przepisu.\n\n2015-01-07\n")
-sprawdz(przypadek(W, "", "Art. 1. Pierwsze zdanie przepisu drugie zdanie przepisu trzecie zdanie przepisu."),
-        "stopka z datą na dole każdej strony nie blokuje wiernego odczytu")
+# stopka tekstu ujednoliconego KS (data, koniec strony, „©Kancelaria Sejmu s. N/M”) jest wyjaśniona;
+# nagłówek KS po końcu strony wyjaśniamy w treści odczytu testowego, bo test dotyczy samej daty
+KS = "\n\n2015-01-07\n\n\f©Kancelaria Sejmu\n\ns. {}/4\n\n"
+W = ("Art. 1. Pierwsze zdanie przepisu" + KS.format(2) + "drugie zdanie przepisu" + KS.format(3)
+     + "trzecie zdanie przepisu" + KS.format(4) + "czwarte.")
+O = ("Art. 1. Pierwsze zdanie przepisu kancelaria sejmu s 2 4 drugie zdanie przepisu kancelaria sejmu "
+     "s 3 4 trzecie zdanie przepisu kancelaria sejmu s 4 4 czwarte.")
+sprawdz(przypadek(W, "", O), "stopka z datą w układzie KS nie blokuje wiernego odczytu")
+# te same daty na dole stron, ale bez układu KS — treść, nie stopka (bramka r4/1)
+W2 = ("Art. 1. Termin pierwszy\n2026-12-31\n\fTermin drugi\n2026-12-31\n\fTermin trzeci\n2026-12-31\n\f"
+      "koniec.")
+sprawdz(not przypadek(W2, "", "Art. 1. Termin pierwszy Termin drugi Termin trzeci koniec."),
+        "bramka r4/1: daty przed końcem strony bez układu KS to treść → odmowa")
+# liczba tuż za nagłówkiem strony to treść, nie numer strony (bramka r4/2)
+W3 = "Art. 1. Termin wynosi\nDziennik Ustaw\nPoz. 999\n2 dni."
+sprawdz(not przypadek(W3, "", "Art. 1. Termin wynosi dni."), "bramka r4/2: „2” za „Poz. 999” to treść → odmowa")
+# kontekst trafia w cytat następnego artykułu wewnątrz art. 1 (bramka r4/4)
+W4 = ("Art. 1. Przepis otrzymuje brzmienie: „Art. 2. Organ wydaje decyzję na pisemny wniosek strony "
+      "zainteresowanej”. Przepisu nie stosuje się do spraw w toku.\n"
+      "Art. 2. Organ wydaje decyzję na pisemny wniosek strony zainteresowanej.")
+KT4 = "art 2 organ wydaje decyzję na pisemny wniosek strony zainteresowanej"
+sprawdz(not przypadek(W4, "", "Art. 1. Przepis otrzymuje brzmienie:", kontekst=KT4, koniec=False),
+        "bramka r4/4: kontekst dopasowany do cytatu, a początek stoi drugi raz → odmowa")
 # parser nowelizacji: wyliczenie artykułów
 from legal_cite.na_dzien import _wymienia  # noqa: E402
 sprawdz(_wymienia("w art. 1 i 2 wyrazy „30 dni” zastępuje się wyrazami „60 dni”", "2")
         and _wymienia("art. 5, 7–9 oraz 12a otrzymują brzmienie", "8")
         and not _wymienia("w art. 20 i 21 wyrazy", "2"),
         "bramka r3/3: „art. 1 i 2” wymienia art. 2; „art. 20 i 21” nie wymienia art. 2")
+sprawdz(_wymienia("w art. 1 i 6[1] zmienia się wyrazy", "6[1]") and _wymienia("w art. 1 i 6 1 zmienia się wyrazy", "6[1]")
+        and _wymienia("w art. 1 i 6¹ᵃ zmienia się wyrazy", "6[1a]") and _wymienia("w art. 1 i 2 ORAZ 3 wyrazy", "3")
+        and not _wymienia("w art. 1 i 6 1 zmienia się wyrazy", "6"),
+        "bramka r4/3: wyliczenia z indeksami („6[1]”, „6 1”, „6¹ᵃ”) i „ORAZ”")
 sprawdz(kp("kwota − 5 zł") != kp("kwota 5 zł"), "klucz porównania: minus z odstępem zostaje")
 sprawdz(kp("art. 6¹ ust. 1") == kp("art. 6[1] ust. 1") and kp("art. 6¹") != kp("art. 61"),
         "klucz porównania: „6¹” = „6[1]”, ale ≠ „61”")

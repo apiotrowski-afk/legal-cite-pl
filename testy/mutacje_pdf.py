@@ -1,6 +1,6 @@
 """Testy mutacyjne kontroli warstwy PDF: czy kontrola odrzuca uszkodzony odczyt.
 
-Dla każdej jednostki, której wierny odczyt przechodzi kontrolę, psujemy odczyt na kilka
+Dla każdej jednostki, której odczyt bez mutacji przechodzi kontrolę, psujemy odczyt na kilka
 sposobów (ucięta końcówka, usunięte „nie”, usunięta lub zmieniona liczba, „1,5” → „15”)
 i sprawdzamy, czy kontrola go odrzuci. Każda przepuszczona mutacja to brzmienie, które
 narzędzie mogłoby oddać jako potwierdzone, choć jest inne niż w PDF.
@@ -10,9 +10,11 @@ narzędzie mogłoby oddać jako potwierdzone, choć jest inne niż w PDF.
 Wymaga eli2md i pdftotext; pierwsza konwersja kodeksu trwa do ~1,5 min.
 
 Stan na 2026-12-06 (11 t.j. tylko w PDF: KP, KC, KPC, KK, PrAut, u.z.n.k., u.p.k., u.k.k.,
-KRO, u.k.s.c., u.f.p.): przepuszczone 0 z 26 072 mutacji; poprawne odczyty zaliczone
-5511 z 5519. Przed poprawką (main b6113a5): przepuszczone 15 217 z 26 088 (każda ucięta
-końcówka, około połowy zmian liczb), zaliczone 5514.
+KRO, u.k.s.c., u.f.p.): odczyty bez mutacji — kontrolę zaliczyło 5511 z 5519; na tej
+zaliczonej części przepuszczone 0 z 26 072 mutacji. Przed poprawką (main b6113a5): kontrolę
+zaliczyło 5514, przepuszczone 15 217 z 26 088 (każda ucięta końcówka, około połowy zmian
+liczb). Kontrola jest tu zarazem przedmiotem testu i filtrem próbki: skrypt nie ustala
+niezależnie, czy zaliczony odczyt bez mutacji jest wierny PDF.
 """
 import asyncio
 import collections
@@ -85,7 +87,7 @@ async def main(idenci: list[str]) -> int:
                     continue
                 ok = od.wiernosc(dataclasses.replace(j, pelny=p, tekst=p)).ok
                 wyniki[nazwa]["PRZEPUSZCZONA" if ok else "odrzucona"] += 1
-        print(f"{ident}: wierny odczyt {dict(wierne)}; niezaliczone: {niezaliczone[:20]}")
+        print(f"{ident}: odczyt bez mutacji — kontrola {dict(wierne)}; niezaliczone: {niezaliczone[:20]}")
         # zero przepuszczonych mutacji nic nie znaczy, gdy kontrola odrzuca wszystko albo
         # żadna mutacja nie została wykonana (przegląd Astry 15.12)
         wykonane = sum(sum(c.values()) for c in wyniki.values())
@@ -97,7 +99,7 @@ async def main(idenci: list[str]) -> int:
             print(f"   {nazwa:14s} przepuszczona {c['PRZEPUSZCZONA']:5d} / {sum(c.values()):5d}")
     print(f"\nprzepuszczone mutacje razem: {przepuszczone_razem}")
     for z in zle:
-        print(f"BRAK POMIARU — {z} (mniej niż 90% zaliczonych wiernych odczytów albo zero mutacji)")
+        print(f"BRAK POMIARU — {z} (kontrolę zaliczyło mniej niż 90% odczytów bez mutacji albo zero mutacji)")
     return 1 if przepuszczone_razem or zle else 0
 
 
