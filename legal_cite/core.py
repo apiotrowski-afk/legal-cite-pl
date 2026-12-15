@@ -1353,8 +1353,8 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
     # kilka całych brzmień, a przy którymś nieczytelna data: nie wiadomo, które obowiązuje —
     # odmowa zamiast pierwszego brzmienia z ostrzeżeniem (przegląd Astry 15.12)
     if nieznane:
-        raise Niejednoznaczne(f"art. {klucz}: {len(trafienia)} brzmienia, przy co najmniej jednym "
-                              "nieczytelna data wejścia w życie")
+        raise Niejednoznaczne(f"art. {klucz}: liczba wydrukowanych brzmień {len(trafienia)}, przy co "
+                              "najmniej jednym nieczytelna data wejścia w życie")
     tekst, data_wyboru = trafienia[wybor]
     przyszle = _przyszle_jedn.get((key, klucz, wybor))
     if przyszle:
@@ -1703,7 +1703,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     # nie rozstrzyga, które obowiązuje — odmowa (przegląd Astry, 6.12.2026)
     if nieznane:
         return _odmowa_pdf(info, ref, ident, adres, url_pdf,
-                           f"tekst jednolity drukuje {len(trafienia)} brzmienia artykułu, a przy "
+                           f"tekst jednolity drukuje kilka brzmień artykułu ({len(trafienia)}), a przy "
                            "co najmniej jednym nie da się odczytać daty wejścia w życie z odnośnika, "
                            "więc nie wiadomo, które obowiązuje", starszy_id)
 

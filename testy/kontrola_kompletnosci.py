@@ -3,8 +3,8 @@
 Przegląd Astry (1.12.2026) i pomiar na t.j. ustawy o finansach publicznych (392 artykuły)
 pokazały, że kontrola przepuszczała odczyt z uciętą końcówką (377/377), bez liczby
 (236/351), z liczbą bez ostatniej cyfry (211/383) i z „1,5” zamiast „15” (5/5), a „5” mogło
-zostać przyjęte dla „50” w warstwie (końcowa cyfra warstwy brana za odnośnik). Ten test trzyma te klasy
-na warstwie fikcyjnej (pozycja 999). Nie wymaga eli2md.
+zostać przyjęte dla „50” w warstwie (końcowa cyfra warstwy brana za odnośnik). Test odtwarza
+te rodzaje błędów na fikcyjnej warstwie tekstowej (pozycja 999). Nie wymaga eli2md.
 
     python testy/kontrola_kompletnosci.py
 """
@@ -258,6 +258,43 @@ sprawdz(_wymienia("w art. 1 i 6[1] zmienia się wyrazy", "6[1]") and _wymienia("
 sprawdz(kp("kwota − 5 zł") != kp("kwota 5 zł"), "klucz porównania: minus z odstępem zostaje")
 sprawdz(kp("art. 6¹ ust. 1") == kp("art. 6[1] ust. 1") and kp("art. 6¹") != kp("art. 61"),
         "klucz porównania: „6¹” = „6[1]”, ale ≠ „61”")
+
+# bramka r5: podwójny początek także dla krótkiego kontekstu i z numerem ustępu
+W5 = ("Art. 1. Przepis otrzymuje brzmienie: „Art. 2. Ustawa wchodzi w życie.” Przepisu nie stosuje się.\n"
+      "Art. 2. Ustawa wchodzi w życie.")
+sprawdz(not przypadek(W5, "", "Art. 1. Przepis otrzymuje brzmienie:", kontekst="art 2 ustawa wchodzi w życie", koniec=False),
+        "bramka r5/2: krótki kontekst trafiony w cytat → odmowa")
+W6 = ("Art. 1. Przepis otrzymuje brzmienie: „Art. 2. 1. Organ wydaje decyzję na wniosek strony.” Reszta przepisu.\n"
+      "Art. 2. 1. Organ wydaje decyzję na wniosek strony.")
+sprawdz(not przypadek(W6, "", "Art. 1. Przepis otrzymuje brzmienie:",
+                      kontekst="art 2 \x011 organ wydaje decyzję na wniosek strony", koniec=False),
+        "bramka r5/2: kontekst z numerem ustępu trafiony w cytat → odmowa")
+# stopka KS na ostatniej stronie (bez nagłówka następnej)
+W7 = ("Art. 1. Pierwsze zdanie przepisu" + KS.format(2) + "drugie zdanie przepisu.\n\n2015-01-07\n")
+sprawdz(przypadek(W7, "", "Art. 1. Pierwsze zdanie przepisu kancelaria sejmu s 2 4 drugie zdanie przepisu."),
+        "bramka r5/3: stopka KS ostatniej strony nie blokuje wiernego odczytu")
+# kierunki odwrotne do testów wyżej: warstwa „15%”/„50”, odczyt „1,5%”/„5”
+W8 = "Art. 1. Kara wynosi 15% obrotu."
+sprawdz(przypadek(W8, "", "Art. 1. Kara wynosi 15% obrotu.") and not przypadek(W8, "", "Art. 1. Kara wynosi 1,5% obrotu."),
+        "warstwa „15%”: wierny przechodzi, odczyt „1,5%” → odmowa")
+W9 = "Art. 1. Termin wynosi 50 lat."
+sprawdz(przypadek(W9, "", "Art. 1. Termin wynosi 50 lat.") and not przypadek(W9, "", "Art. 1. Termin wynosi 5 lat."),
+        "warstwa „50” (bez odnośnika): wierny przechodzi, odczyt „5” → odmowa")
+sprawdz(_wymienia("w art. 5a–5c wyrazy zastępuje się", "5b") and _wymienia("w art. 6¹–6³ wyrazy", "6[2]")
+        and not _wymienia("art. 12–15 uchyla się", "16"),
+        "bramka r5/1: zakresy z literami i indeksami („5a–5c”, „6¹–6³”)")
+
+# etykieta „§ 1.” z początku jednostki nie tłumaczy zgubionego „1” z odesłania dalej w tekście
+W10 = ("Art. 9. § 1. Sąd wydziela część nieruchomości na wniosek współwłaściciela, jeżeli podział nie "
+       "narusza interesu pozostałych współwłaścicieli ani przeznaczenia nieruchomości w planie miejscowym. "
+       "§ 2. Przepis stosuje się odpowiednio, jeżeli część wydzielona jest nieruchomością wymienioną w § 1. "
+       "§ 3. W sprawach nieuregulowanych stosuje się przepisy ogólne.")
+O10 = ("Art. 9. \x01§ 1. Sąd wydziela część nieruchomości na wniosek współwłaściciela, jeżeli podział nie "
+       "narusza interesu pozostałych współwłaścicieli ani przeznaczenia nieruchomości w planie miejscowym. "
+       "\x01§ 2. Przepis stosuje się odpowiednio, jeżeli część wydzielona jest nieruchomością wymienioną w § {}. "
+       "\x01§ 3. W sprawach nieuregulowanych stosuje się przepisy ogólne.")
+sprawdz(przypadek(W10, "", O10.format("1")) and not przypadek(W10, "", O10.format("")),
+        "etykieta z początku jednostki nie tłumaczy zgubionego „1” w odesłaniu „w § 1.” → odmowa")
 
 try:
     pdf_tj.wiernosc_pdftotext(jednostka(A1), raw, maska, znaczniki=bytearray(3))

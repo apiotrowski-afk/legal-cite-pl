@@ -9,12 +9,12 @@ narzędzie mogłoby oddać jako potwierdzone, choć jest inne niż w PDF.
 
 Wymaga eli2md i pdftotext; pierwsza konwersja kodeksu trwa do ~1,5 min.
 
-Stan na 2026-12-06 (11 t.j. tylko w PDF: KP, KC, KPC, KK, PrAut, u.z.n.k., u.p.k., u.k.k.,
-KRO, u.k.s.c., u.f.p.): odczyty bez mutacji — kontrolę zaliczyło 5511 z 5519; na tej
-zaliczonej części przepuszczone 0 z 26 072 mutacji. Przed poprawką (main b6113a5): kontrolę
-zaliczyło 5514, przepuszczone 15 217 z 26 088 (każda ucięta końcówka, około połowy zmian
-liczb). Kontrola jest tu zarazem przedmiotem testu i filtrem próbki: skrypt nie ustala
-niezależnie, czy zaliczony odczyt bez mutacji jest wierny PDF.
+Stan na 2026-12-15 (11 t.j. tylko w PDF: KP, KC, KPC, KK, PrAut, u.z.n.k., u.p.k., u.k.k.,
+KRO, u.k.s.c., u.f.p.; 5519 jednostek): odczyty bez mutacji — kontrolę zaliczyło 5511; na tej
+części przepuszczone 0 z 29 035 mutacji. Ten sam skrypt na main b6113a5: kontrolę zaliczyło
+5514, przepuszczone 18 147 z 29 054 (każda ucięta końcówka, usunięta liczba jednocyfrowa
+w 2930 z 2966 przypadków). Kontrola jest tu zarazem przedmiotem testu i filtrem próbki: skrypt
+nie ustala niezależnie, czy zaliczony odczyt bez mutacji jest wierny PDF.
 """
 import asyncio
 import collections
@@ -51,6 +51,17 @@ def zamien_liczbe(s: str, f) -> str | None:
     return s[:x.start()] + f(x.group(0)) + s[x.end():]
 
 
+def bez_cyfry(s: str) -> str | None:
+    """Usuwa jednocyfrową liczbę z treści (nie numer jednostki z nagłówka ani etykietę)."""
+    naglowek = re.match(r"\s*(?:Art\.|§)\s*\S+?\.", s)
+    od = naglowek.end() if naglowek else 0
+    m = [x for x in re.finditer(r"(?<![\d,\x01])\d(?![\d,])", s) if x.start() >= od]
+    if not m:
+        return None
+    x = m[len(m) // 2]
+    return s[:x.start()] + s[x.end():]
+
+
 def bez_przecinka(s: str) -> str | None:
     m = re.search(r"(\d),(\d)", s)
     return s[:m.start()] + m.group(1) + m.group(2) + s[m.end():] if m else None
@@ -61,6 +72,7 @@ MUTACJE = {
     "koniec-3": lambda s: utnij_koniec(s, 3),
     "bez-nie": lambda s: usun_slowo(s, "nie"),
     "bez-liczby": lambda s: usun_slowo(s, r"\d{2,}"),
+    "bez-cyfry": bez_cyfry,
     "liczba+0": lambda s: zamien_liczbe(s, lambda v: v + "0" if len(v) <= 2 else None),
     "liczba-cyfra": lambda s: zamien_liczbe(s, lambda v: v[:-1] if len(v) >= 2 else None),
     "przecinek": bez_przecinka,

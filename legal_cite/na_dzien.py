@@ -277,18 +277,19 @@ def _wymienia(segment: str, art: str) -> bool:
     if re.search(rf'(?<![\w.])art\.\s*{numer}', segment, re.I):
         return True
     cel = _kanon_art(art)
-    calkowity = int(art) if re.fullmatch(r'\d+', art) else None
     for m in _WYLICZENIE_ART_RE.finditer(segment):
         czesci = re.split(rf'\s*({_SEP_ART})\s*', m.group(1), flags=re.I)
         pozycje, separatory = czesci[0::2], czesci[1::2]
         for i, poz in enumerate(pozycje):
             if _kanon_art(poz) == cel:
                 return True
-            # zakres „7–9”: artykuł bez litery i indeksu między granicami
-            if (i > 0 and separatory[i - 1] in "–-" and calkowity is not None
-                    and pozycje[i - 1].strip().isdigit() and poz.strip().isdigit()
-                    and int(pozycje[i - 1]) <= calkowity <= int(poz)):
-                return True
+            # zakres „7–9”, „5a–5c”, „6¹–6³”: gdy numer bazowy artykułu leży między numerami
+            # bazowymi granic, uznajemy, że zakres może go obejmować — niepewność to „mogła
+            # zmienić”, nie „nie wymienia” (przegląd Astry 15.12)
+            if i > 0 and separatory[i - 1] in "–-":
+                lo, hi, nr = (re.match(r'\d+', x.strip()) for x in (pozycje[i - 1], poz, art))
+                if lo and hi and nr and int(lo.group()) <= int(nr.group()) <= int(hi.group()):
+                    return True
     return False
 
 
@@ -945,8 +946,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                    f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”"
                    if pewne else
                    # nieustalone: brzmienie konkretnego tekstu jednolitego, nie przypisane dniowi
-                   f"cytuj_jako=„{ref} {nazwa}, {_zrodlo(wpis)}” (brzmienie tego tekstu, NIE "
-                   f"ustalone na dzień {dzien:%d.%m.%Y})"))
+                   f"cytuj_jako=„{ref} {nazwa}, {_zrodlo(wpis)}” (brzmienie tego tekstu; nie "
+                   f"ustalono, czy obowiązywało w dniu {dzien:%d.%m.%Y})"))
 
     if not do_dnia:
         return wynik(f"potwierdzone — od daty tego tekstu ({baza['data']:%d.%m.%Y}) do "

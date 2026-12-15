@@ -60,6 +60,9 @@ _MAX_PRZERWA = 1500
 # Słowa warstwy tekstowej pominięte przez konwerter w obrębie artykułu, których
 # nie tłumaczą nagłówki stron, przypisy ani numery odnośników.
 _MAX_NIEWYJASNIONE = 0
+# Jak daleko (w słowach warstwy) od miejsca pominięcia etykieta punktu/litery może
+# wyjaśnić słowo warstwy — pdftotext wypisuje etykiety obok treści, nie w innym miejscu tekstu.
+_ZASIEG_ETYKIETY = 60
 
 
 def wersja_konwertera() -> str:
@@ -171,8 +174,9 @@ STRONA = 5  # numer strony Dz.U./M.P. w osobnym wierszu, w myślnikach: „– 4
 _STOPKA_KS_RE = re.compile(r"\f\s*©\s*Kancelaria Sejmu\s+s\.\s*\d+/\d+")
 _ZNACZNIK_RE = re.compile(r"(?P<odn>(?<=[^\s\d(])\d{1,3}(?=\))|(?<=\S[ \t])\d{1,3}(?=\)[.,;:]?[ \t]*$)"
                           r"|(?<=\d\) )\d{1,3}(?=\)))"
-                          r"|(?P<etyk>(?m:^)\d{1,3}(?=\)[ \t]*$))"
-                          r"|(?P<wiersz>(?m:^)\d{1,3}(?=\)[ \t]+\S))"
+                          r"|(?P<etyk>(?m:^)(?:\d{1,3}|\d{1,3}[a-z]{1,3}|[a-z]{1,2})(?=\)[ \t]*$))"
+                          r"|(?P<wiersz>(?m:^)(?:\d{1,3}|\d{1,3}[a-z]{1,3}|[a-z]{1,2})(?=\)[ \t]+\S))"
+                          r"|(?m:^)§[ \t]*(?P<par>\d{1,4}[a-z]{0,3})(?=\.)"
                           r"|(?P<stopka>(?m:^)\d{4}-\d{2}-\d{2}(?:[ \t]+\d{4}-\d{2}-\d{2})*(?=[ \t]*$))"
                           r"|(?<=–)[ \t]*(?P<strona>\d{1,4})(?=[ \t]*–[ \t]*$)", re.M)
 
@@ -187,7 +191,8 @@ def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
     # etykiety „I)” usuwamy na całej warstwie PRZED podziałem na kawałki: wzorzec patrzy na
     # znak przed etykietą („1)I)”), a ten po podziale zostałby w poprzednim kawałku
     raw = _RZYMSKA_ETYKIETA_RE.sub(" ", raw)
-    daty = collections.Counter(m.group("stopka") for m in _ZNACZNIK_RE.finditer(raw) if m.group("stopka"))
+    daty_ks = {m.group("stopka") for m in _ZNACZNIK_RE.finditer(raw)
+               if m.group("stopka") and _STOPKA_KS_RE.match(raw[m.end():].lstrip(" \t\n"))}
     out: list[str] = []
     znaczniki = bytearray()
     pos = 0
@@ -201,12 +206,18 @@ def _tokeny_warstwy(raw: str) -> tuple[list[str], bytearray]:
             # stopka tekstu ujednoliconego Kancelarii Sejmu: data na dole strony, a za końcem
             # strony nagłówek „©Kancelaria Sejmu s. N/M”. Sama data przed końcem strony (nawet
             # powtórzona) może być treścią przepisu (Astra 15.12) — bez tego układu nie maskujemy.
-            dalej = raw[m.end():].lstrip(" \t\n")
-            stopka = daty[m.group(0)] >= 3 and bool(_STOPKA_KS_RE.match(dalej))
+            dalej = raw[m.end():].lstrip(" \t\n\f")
+            # ta sama data przed nagłówkiem KS następnej strony albo na samym końcu tekstu
+            # (ostatnia strona nie ma już następnego nagłówka), gdy dokument ma układ KS
+            stopka = bool(_STOPKA_KS_RE.match(raw[m.end():].lstrip(" \t\n"))) or (
+                not dalej and m.group(0) in daty_ks)
             znaczniki += bytes([STOPKA if stopka else 0]) * len(t)
         elif m.group("strona"):
             out.append(m.group("strona"))
             znaczniki.append(STRONA)
+        elif m.group("par"):                  # „§ 3.” na początku wiersza — etykieta paragrafu
+            out.append(m.group("par"))
+            znaczniki.append(WIERSZ)
         else:
             out.append(m.group(0))
             znaczniki.append(ODN if m.group("odn") else ETYK if m.group("etyk") else WIERSZ)
@@ -582,8 +593,8 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
     się do nich dopasować („w” z przypisu zamiast „W sprawach…” za nim).
     znaczniki — znaczniki warstwy (_tokeny_warstwy): liczba z doklejonym odnośnikiem
     musi mieć w warstwie znacznik ODN.
-    pominiete — gdy podana, dostaje (indeks w md_tok, słowo) słów opcjonalnych, których nie
-    dopasowano. granica + slad — slad["kontekst"] dostaje pozycję pierwszego słowa warstwy
+    pominiete — gdy podana, dostaje (indeks w md_tok, słowo, pozycja warstwy w chwili pominięcia)
+    słów opcjonalnych, których nie dopasowano. granica + slad — slad["kontekst"] dostaje pozycję pierwszego słowa warstwy
     dopasowanego do md_tok[granica:] (kontekstu za jednostką), a slad["doklejone"] —
     pozycje liczb z doklejonym odnośnikiem (każda zużywa jeden zapas odnośników)."""
     i, j = start, 0
@@ -600,7 +611,7 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
         # go do takiej samej cyfry o kilka słów dalej (tu: „1” z „ust. 1”)
         if opcjonalne and nast is not None and i < n_raw and raw_tok[i] == nast and t != nast:
             if pominiete is not None:
-                pominiete.append((j, t))
+                pominiete.append((j, t, i))
             j += 1
             continue
         k, limit = i, min(n_raw, i + (3 if opcjonalne else max_przerwa) + 1)
@@ -649,7 +660,7 @@ def _dopasuj(md_tok: list[str], raw_tok: list[str], start: int, max_przerwa: int
         if trafiony is None:
             if opcjonalne:
                 if pominiete is not None:
-                    pominiete.append((j, t))
+                    pominiete.append((j, t, i))
                 j += 1
                 continue
             return None
@@ -838,31 +849,35 @@ def wyjasnienia_warstwy(raw_tok: list[str], przypisy: dict[str, str], pos: str,
 
 def _drugi_poczatek(kontekst: list[str], raw_tok: list[str], start: int, za: int,
                     max_przerwa: int, wyjasnione: bytearray, znaczniki: bytearray | None) -> bool:
-    """Czy pierwsze słowa kontekstu (nagłówek i początek następnej jednostki) stoją w warstwie
-    jeszcze raz, w zasięgu max_przerwa za pierwszym dopasowaniem — słowo po słowie, z pominięciem
-    tylko nagłówków stron i przypisów. Bierzemy 8 słów bez indeksów: krótszy wzorzec albo
-    luźne dopasowanie trafiałyby w zwykłe odesłania („art. 18¹ § 1”)."""
-    # numer następnej jednostki zostaje we wzorcu także wtedy, gdy w odczycie jest opcjonalny
-    # („§ 3.” w rozporządzeniu): bez niego wzorcem byłyby same słowa treści, które
-    # w rozporządzeniach powtarzają się w kolejnych paragrafach („stawki minimalne wynoszą…”)
-    wzor = [kontekst[0].lstrip(OPC)] if kontekst[0].startswith(OPC) else []
-    wzor += [t for t in kontekst[len(wzor):] if not t.startswith(OPC)][:8 - len(wzor)]
-    if len(wzor) < 8:
+    """Czy początek kontekstu (nagłówek i do 10 pierwszych słów następnej jednostki) stoi
+    w warstwie jeszcze raz, w zasięgu max_przerwa za pierwszym dopasowaniem. Dopasowanie
+    ścisłe: słowa po kolei, pomijamy tylko nagłówki stron i przypisy; etykieta lub indeks
+    z odczytu (OPC) może w warstwie stać albo nie. Krótki kontekst („Art. 2. Ustawa wchodzi
+    w życie.”) też jest sprawdzany — od 3 słów, bo „art 2” samo trafiałoby w odesłania."""
+    wzor = kontekst[:10]
+    if sum(1 for t in wzor if not t.startswith(OPC)) < 3:
         return False
     koniec = min(len(raw_tok), za + max_przerwa)
-    for k in range(start + 1, koniec):
-        if raw_tok[k] != wzor[0] or wyjasnione[k]:
-            continue
-        i, j = k, 0
-        while i < len(raw_tok) and j < len(wzor):
-            if wyjasnione[i]:
+
+    def pasuje(k: int) -> bool:
+        i = k
+        for n, t in enumerate(wzor):
+            while i < len(raw_tok) and wyjasnione[i]:
                 i += 1
-                continue
-            if raw_tok[i] != wzor[j]:
-                break
-            i += 1
-            j += 1
-        if j == len(wzor):
+            # pierwsze słowo (numer następnej jednostki, także opcjonalny „§ 3.”) jest wymagane:
+            # bez niego wzorcem byłyby same słowa treści, powtarzające się w rozporządzeniach
+            opc = t.startswith(OPC) and n > 0
+            t = t.lstrip(OPC)
+            if i < len(raw_tok) and raw_tok[i] == t:
+                i += 1
+            elif not opc:
+                return False
+        return True
+
+    for k in range(start + 1, koniec):
+        if wyjasnione[k] or raw_tok[k] != wzor[0].lstrip(OPC):
+            continue
+        if pasuje(k):
             return True
     return False
 
@@ -907,7 +922,7 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
     for k in kandydaci:
         if _dopasuj(glowa, raw_tok, k, 3, wyjasnione, znaczniki) is None:
             continue
-        pominiete: list[tuple[int, str]] = []
+        pominiete: list[tuple[int, str, int]] = []
         slad: dict = {}
         wynik = _dopasuj(calosc, raw_tok, k, max_przerwa, wyjasnione, znaczniki, pominiete,
                          granica=len(md_tok), slad=slad)
@@ -951,8 +966,12 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
         # (Astra, 6.12: „a” z „lit. a” art. 2 tłumaczyło zgubione „a” art. 1). Każda etykieta
         # i każdy odnośnik tłumaczy jedno wystąpienie; liczby nie są pomijane z góry.
         n_md = len(md_tok)
-        etykiety = (collections.Counter(t for j, t in pominiete if j < n_md),
-                    collections.Counter(t for j, t in pominiete if j >= n_md))
+        # etykieta tłumaczy słowo warstwy tylko blisko miejsca, w którym ją pominięto (pdftotext
+        # przestawia etykiety lokalnie): „1” z etykiety „§ 1.” na początku jednostki nie tłumaczy
+        # zgubionego „1” z odesłania „w § 1.” dalej w tekście (mutacja KPC art. 1013¹, 15.12)
+        etykiety: tuple[dict, dict] = ({}, {})
+        for j, t, poz in pominiete:
+            etykiety[int(j >= n_md)].setdefault(t, []).append(poz)
         odnosniki = [len(jedn.odnosniki), len(jedn.odnosniki_za)]
         # przypis wydrukowany w zakresie, którego numer nie stoi tuż przed treścią: jeden zapas
         def strona(p: int) -> int:     # 0 — jednostka (z luką przed kontekstem), 1 — kontekst
@@ -971,10 +990,15 @@ def wiernosc_pdftotext(jedn: Jednostka, raw_tok: list[str], wyjasnione: bytearra
             if p in uzyte or wyjasnione[p]:
                 continue
             strona_p = strona(p)
-            if etykiety[strona_p][raw_tok[p]] > 0:
-                etykiety[strona_p][raw_tok[p]] -= 1
+            # słowo zapisane w warstwie jak etykieta (początek wiersza: „2)”, „a)”, „§ 3.”) —
+            # dowolna etykieta tej strony; inne słowo — tylko blisko miejsca pominięcia
+            jak_etykieta = znaczniki is not None and znaczniki[p] in (ETYK, WIERSZ)
+            bliskie = [x for x in etykiety[strona_p].get(raw_tok[p], ())
+                       if jak_etykieta or abs(x - p) <= _ZASIEG_ETYKIETY]
+            if bliskie:
+                etykiety[strona_p][raw_tok[p]].remove(min(bliskie, key=lambda x: abs(x - p)))
                 continue
-            if (znaczniki is not None and znaczniki[p] in (ODN, ETYK)
+            if (znaczniki is not None and znaczniki[p] in (ODN, ETYK) and raw_tok[p].isdigit()
                     and odnosniki[strona_p] > 0):
                 odnosniki[strona_p] -= 1
                 continue
