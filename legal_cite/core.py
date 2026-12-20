@@ -2434,6 +2434,21 @@ async def _odpowiedz_eu(info: dict, art: str, ustep: str | None, ref: str,
             + (f"; na_dzien={dzien.isoformat()}" if dzien else ""))
 
 
+async def _z_przepisami_zmieniajacymi(info: dict, art: str, wynik: str) -> str:
+    """Etap 1 (2026-12-20): dosłowne przepisy nowelizacji po t.j. pod brzmieniem — tylko dla odpowiedzi
+    z treścią (📜/📄); błąd nigdy nie psuje odpowiedzi głównej."""
+    if not wynik.startswith(("📜", "📄")):
+        return wynik
+    from legal_cite import na_dzien as nd
+    try:
+        return await nd.dopisz_przepisy_zmieniajace(info, art, wynik)
+    except Exception as e:  # noqa: BLE001 — także OSError/błędy procesu PDF
+        logger.warning("przepisy zmieniajace blad=%s", type(e).__name__)
+        return nd.dolacz_sekcje(wynik, "\n\nPrzepisy zmieniające: nie sprawdzono (błąd dodatku: "
+                                f"{type(e).__name__}) — sprawdź nowelizacje po tym tekście jednolitym samodzielnie.",
+                                "przepisy_zmieniajace=blad_dodatku")
+
+
 async def verify_article(citation: str) -> str:
     """Zwraca dokładne brzmienie cytowanego przepisu ze źródła oficjalnego.
     Format: 'art. N [ust. M] KOD' (np. 'art. 45 u.k.k.', 'art. 28 ust. 3 RODO')."""
@@ -2456,7 +2471,7 @@ async def verify_article(citation: str) -> str:
     if pl_key:
         info = PL_ACTS[pl_key]
         try:
-            return await _odpowiedz_pl(info, art, ustep, ref)
+            return await _z_przepisami_zmieniajacymi(info, art, await _odpowiedz_pl(info, art, ustep, ref))
         except httpx.TimeoutException:
             return f"❌ Timeout pobierania {info['name']} z api.sejm.gov.pl"
 
@@ -2510,7 +2525,7 @@ async def verify_article(citation: str) -> str:
         return info
     if info:
         try:
-            wynik = await _odpowiedz_pl(info, art, ustep, ref)
+            wynik = await _z_przepisami_zmieniajacymi(info, art, await _odpowiedz_pl(info, art, ustep, ref))
         except httpx.TimeoutException:
             return f"❌ Timeout pobierania {info['name']} z api.sejm.gov.pl"
         # rozporządzenie zacytowane jako „art. N”: treść to „§ N.” — etykieta jak w źródle
