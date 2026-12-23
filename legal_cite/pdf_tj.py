@@ -708,25 +708,60 @@ def _gcs_zapisz(path: pathlib.Path) -> None:
         logger.warning("gcs zapis %s blad=%s", path.name, type(e).__name__)
 
 
+def _czytaj_utf8(path: pathlib.Path) -> str:
+    """Odczyt pliku UTF-8 odporny na CESU-8. W przypadku z issue #15 warstwa
+    pdftotext w Windows (Poppler 26.09.0) miała znaki spoza BMP (kursywa
+    matematyczna we wzorach, np. U+1D45B) zapisane jako pary surogatów kodowane
+    osobno — zwykły odczyt UTF-8 rzucał UnicodeDecodeError i odmawiał całego
+    aktu. Pary scalamy z powrotem w jeden znak."""
+    dane = path.read_bytes()
+    try:
+        tekst = dane.decode("utf-8")
+    except UnicodeDecodeError:
+        tekst = dane.decode("utf-8", "surrogatepass")
+        tekst = tekst.encode("utf-16", "surrogatepass").decode("utf-16")
+    # jak read_text(): końce linii CRLF i CR → LF (parser przypisów, łamanie wyrazów)
+    return tekst.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _tymczasowy(cel: pathlib.Path) -> pathlib.Path:
+    """Unikalny plik obok celu, w tym samym katalogu — os.replace jest wtedy
+    atomowy, a równoległe wątki tego samego procesu nie piszą do jednego pliku."""
+    fd, nazwa = tempfile.mkstemp(dir=cel.parent, prefix=cel.name + ".", suffix=".tmp")
+    os.close(fd)  # Windows: pdftotext nie otworzy pliku z otwartym uchwytem
+    return pathlib.Path(nazwa)
+
+
 def _konwertuj(pdf_path: pathlib.Path, md_path: pathlib.Path) -> str:
     if md_path.exists() or _gcs_pobierz(md_path):
-        return md_path.read_text(encoding="utf-8")
+        return _czytaj_utf8(md_path)
     from eli2md.pdf import convert, to_markdown
     md = to_markdown(convert(str(pdf_path)))
-    md_path.write_text(md, encoding="utf-8")
+    # zapis przez plik tymczasowy: przerwany proces nie zostawia uciętego cache
+    tmp = _tymczasowy(md_path)
+    try:
+        tmp.write_text(md, encoding="utf-8")
+        os.replace(tmp, md_path)
+    finally:
+        tmp.unlink(missing_ok=True)
     _gcs_zapisz(md_path)
     return md
 
 
 def _warstwa(pdf_path: pathlib.Path, txt_path: pathlib.Path) -> str | None:
     if txt_path.exists() or _gcs_pobierz(txt_path):
-        return txt_path.read_text(encoding="utf-8")
+        return _czytaj_utf8(txt_path)
     if not shutil.which("pdftotext"):
         return None
-    subprocess.run(["pdftotext", "-enc", "UTF-8", str(pdf_path), str(txt_path)],
-                   check=True, timeout=120, capture_output=True)
+    tmp = _tymczasowy(txt_path)
+    try:
+        subprocess.run(["pdftotext", "-enc", "UTF-8", str(pdf_path), str(tmp)],
+                       check=True, timeout=120, capture_output=True)
+        os.replace(tmp, txt_path)
+    finally:
+        tmp.unlink(missing_ok=True)
     _gcs_zapisz(txt_path)
-    return txt_path.read_text(encoding="utf-8")
+    return _czytaj_utf8(txt_path)
 
 
 async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = None) -> OdczytPDF:

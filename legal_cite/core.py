@@ -11,6 +11,7 @@ import bisect
 import contextvars
 import datetime as _dt
 import html as _html
+from html.parser import HTMLParser as _HTMLParser
 import re
 import time
 from urllib.parse import quote as _quote
@@ -472,6 +473,112 @@ def _legenda_zmian(tekst: str) -> dict[str, str]:
     return legenda
 
 
+# Spis treści aktu w Dz.U. UE (np. rozporządzenie 2021/1060): w XHTML akapity
+# klas „title-toc” i „toc-item”, poza częściami aktu („eli-subdivision”
+# id="art_N"). W tekście każdy nagłówek stał dwa razy — najpierw „Artykuł 65
+# Trwałość operacji” w spisie, potem w treści — i pierwsze trafienie dawało sam
+# tytuł ze spisu, a ustęp „nie znaleziony” (#15). Usuwamy spis po znacznikach
+# źródła, przed zamianą na tekst; wybór artykułu się nie zmienia.
+_KLASY_SPISU_EU = frozenset({"title-toc", "toc-item"})
+
+
+# elementy, przed którymi HTML domyślnie zamyka otwarty akapit
+_ZAMYKA_P = frozenset({"address", "article", "aside", "blockquote", "details", "div", "dl",
+                       "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+                       "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol",
+                       "p", "pre", "section", "table", "ul",
+                       # domyślne zamknięcie przodka: nowa komórka, wiersz, punkt listy
+                       "caption", "dd", "dt", "li", "tbody", "td", "tfoot", "th", "thead", "tr"})
+
+
+# elementy bez zamknięcia (<br>, <img>…) — nie zwiększają zagnieżdżenia
+_PUSTE = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                    "source", "track", "wbr"})
+
+
+class _SpisEU(_HTMLParser):
+    """Zakresy akapitów <p> z pełną nazwą klasy spisu w atrybucie class.
+    Parser HTML, nie wyrażenie regularne: wartości w cudzysłowach (także z „>”
+    albo napisem „class=” w innym atrybucie) i <p/> samozamykające się. Stos
+    otwartych elementów dokumentu: akapit spisu kończy „</p>”, element blokowy
+    (HTML zamyka wtedy akapit domyślnie) albo zamknięcie jego przodka (</td>);
+    niedomknięte lub zbłąkane znaczniki wewnątrz akapitu granicy nie przesuwają."""
+
+    def __init__(self, tekst: str):
+        super().__init__(convert_charrefs=False)
+        self._linie = [0]
+        for m in re.finditer("\n", tekst):
+            self._linie.append(m.end())
+        self._tekst, self._od, self._poziom, self.zakresy = tekst, None, 0, []
+        self._stos: list[str] = []
+
+    def _poz(self) -> int:
+        linia, kolumna = self.getpos()
+        return self._linie[linia - 1] + kolumna
+
+    @staticmethod
+    def _spis(attrs) -> bool:
+        # klasy rozdziela tylko biały znak ASCII (HTML), nie NBSP
+        return any(k == "class" and v and set(re.split(r"[ \t\n\f\r]+", v)) & _KLASY_SPISU_EU
+                   for k, v in attrs)
+
+    def _zamknij(self, do: int) -> None:
+        if self._od is not None:
+            self.zakresy.append((self._od, do))
+            self._od = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _ZAMYKA_P:
+            self._zamknij(self._poz())
+            if "p" in self._stos:          # element blokowy domyka otwarty <p>
+                del self._stos[len(self._stos) - 1 - self._stos[::-1].index("p"):]
+        if tag == "p" and self._spis(attrs):
+            self._od, self._poziom = self._poz(), len(self._stos)
+        if tag not in _PUSTE:
+            self._stos.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in _ZAMYKA_P:
+            self._zamknij(self._poz())
+        if tag == "p" and self._spis(attrs):
+            od = self._poz()
+            self.zakresy.append((od, od + len(self.get_starttag_text())))
+
+    def handle_endtag(self, tag):
+        if tag in _PUSTE:                  # „</br>” z XHTML nie zamyka niczego
+            return
+        if tag == "p" and self._od is not None:   # </p> kończy akapit ze znacznikiem
+            self._zamknij(self._tekst.index(">", self._poz()) + 1)
+        if tag not in self._stos:          # zbłąkany znacznik zamykający: pomiń
+            return
+        i = len(self._stos) - 1 - self._stos[::-1].index(tag)
+        del self._stos[i:]                 # zdejmij element wraz z niedomkniętymi
+        if self._od is not None and i < self._poziom:
+            self._zamknij(self._poz())     # koniec przodka (</td>, </div>) zamyka
+                                           # akapit domyślnie, przed swoim znacznikiem
+
+    def close(self):
+        super().close()
+        self._zamknij(len(self._tekst))
+
+
+def _bez_spisu_eu(raw_html: str) -> str:
+    """Usuwa akapity spisu treści (klasy „title-toc”, „toc-item”). Gdy parser
+    nie poradzi sobie z dokumentem — tekst bez zmian, wybór jak dotąd."""
+    try:
+        p = _SpisEU(raw_html)
+        p.feed(raw_html)
+        p.close()
+    except Exception as e:
+        logger.warning("spis UE: parser HTML blad=%s — bez usuwania spisu", type(e).__name__)
+        return raw_html
+    out, poz = [], 0
+    for od, do in p.zakresy:
+        out += [raw_html[poz:od], " "]
+        poz = do
+    return "".join(out) + raw_html[poz:]
+
+
 async def _fetch_eu(info: dict) -> str | None:
     """Pobiera polski tekst aktu UE — najpierw z CELLAR, potem z EUR-Lex.
 
@@ -515,7 +622,7 @@ async def _fetch_eu(info: dict) -> str | None:
             logger.info("zrodlo=%s celex=%s http=%s dlugosc=%s — probuje dalej",
                         nazwa, info["celex"], resp.status_code, len(resp.text))
             continue
-        _cache[key] = _strip_html(resp.text)
+        _cache[key] = _strip_html(_bez_spisu_eu(resp.text))
         _zrodlo[key] = (nazwa,)
         return _cache[key]
     return None
