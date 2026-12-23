@@ -38,7 +38,8 @@ async def verify_article(citation: str, na_dzien: str | None = None) -> str:
     pola — nie nazywaj odczytu PDF tekstem urzędowym. Przy wątpliwości
     narzędzie ODMAWIA zamiast podać starsze brzmienie.
     Format: 'art. N [ust. M] KOD'. Przykłady: 'art. 45 u.k.k.',
-    'art. 385¹ KC', 'art. 18[3d] KP', 'art. 28 ust. 3 RODO'. Kody: list_acts().
+    'art. 385[1] KC', 'art. 18[3d] KP', 'art. 28 ust. 3 RODO'. Kody: list_acts().
+    Indeks górny zapisuj w nawiasie kwadratowym (385[1], nie 3851).
     Ustawę spoza listy wskaż adresem Dz.U. (także tekstu jednolitego):
     'art. 5 Dz.U. 2024 poz. 1061', 'art. 2 Dz. U. z 2025 r. poz. 644', 'art. 1 DU/2018/723'.
     Ustawę można też wskazać tytułem ('art. 9 ustawy o ochronie konkurencji i konsumentów').
@@ -53,6 +54,8 @@ async def verify_article(citation: str, na_dzien: str | None = None) -> str:
     'art. 2 decyzji 2011/753/UE', 'art. 1 CELEX 32019L0770'; traktaty i Karta:
     'art. 267 TFUE', 'art. 4 ust. 3 TUE', 'art. 47 Karty praw podstawowych'.
     Akt UE niejednoznaczny, nieobowiązujący albo bez wersji polskiej — odmowa.
+    Informacja CELLAR o uchyleniu daje odmowę albo ostrzeżenie; narzędzie nie
+    rozstrzyga dalszego stosowania aktu na podstawie przepisów przejściowych.
     na_dzien (RRRR-MM-DD): brzmienie obowiązujące w tym dniu. Akty UE — wersja
     skonsolidowana obowiązująca w tym dniu (także akt już uchylony). Akty PL —
     z tekstu jednolitego sprzed tego dnia i kolejnego, z wykazem nowelizacji;

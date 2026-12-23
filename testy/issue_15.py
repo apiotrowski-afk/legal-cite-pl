@@ -159,5 +159,65 @@ for wariant in ('<p title="a > b" class="toc-item">Artykuł 65 Trwałość opera
     sprawdz(core.extract_eu_article(t15, "65", None) == "Artykuł 65 Trwałość operacji 1. Treść pełna.",
             f"spis usunięty także przy zapisie {wariant[:24]!r}…")
 
+# 3. Spis treści w tekście pierwotnym (format „oj-”, CELEX 3…): nagłówek „SPIS TREŚCI”
+# (oj-ti-tbl) i tabele tuż po nim, w tym samym bloku enc_1 co artykuły
+def poz_oj(nr, tytul):
+    return (f'<table width="100%"><col width="5%"/><tbody><tr><td valign="top">'
+            f'<p class="oj-tbl-num">{nr}</p></td><td valign="top">{tytul}</td><td class="oj-normal"/>'
+            f'</tr></tbody></table>')
+
+
+def art_oj(n, tytul, tresc):
+    return (f'<div class="eli-subdivision" id="art_{n}"><p class="oj-ti-art">Artykuł {n}</p>'
+            f'<div class="eli-title"><p class="oj-sti-art">{tytul}</p></div><p class="oj-normal">{tresc}</p></div>')
+
+
+SPIS_OJ = ('<p class="oj-ti-tbl" id="d1">SPIS TREŚCI</p> '
+           + poz_oj("TYTUŁ I", "CELE") + poz_oj("Artykuł 1", "Przedmiot")
+           + poz_oj("Artykuł 65", "Trwałość operacji") + poz_oj("ZAŁĄCZNIK I", "Wzór"))
+OJ = ('<html><body><div class="eli-subdivision" id="enc_1">' + SPIS_OJ
+      + ' <p class="oj-ti-grseq-1">TYTUŁ I</p>'
+      + art_oj(1, "Przedmiot", "1. Rozporządzenie ustanawia zasady.")
+      + art_oj(65, "Trwałość operacji", "1. Państwo członkowskie zwraca wkład.")
+      + '</div><p class="oj-doc-ti">ZAŁĄCZNIK I</p><table><tr><td><p class="oj-tbl-num">1.</p></td>'
+        '<td>Wiersz załącznika</td></tr></table></body></html>')
+TEKST_OJ = core._strip_html(core._bez_spisu_eu(OJ))
+sprawdz("SPIS TREŚCI" not in TEKST_OJ and TEKST_OJ.count("Artykuł 65") == 1,
+        "tekst pierwotny: nagłówek i tabele spisu usunięte, art. 65 raz — w treści")
+sprawdz((core.extract_eu_article(TEKST_OJ, "65", None) or "").startswith(
+    "Artykuł 65 Trwałość operacji 1. Państwo"), "tekst pierwotny: art. 65 z treścią, nie pozycja spisu")
+sprawdz("TYTUŁ I" in TEKST_OJ and "Wiersz załącznika" in TEKST_OJ and "1. Rozporządzenie" in TEKST_OJ,
+        "tekst pierwotny: treść i tabela w załączniku zostają")
+for opis, html in (
+        ("nagłówek bez tabel", '<p class="oj-ti-tbl">SPIS TREŚCI</p><p>Artykuł 1 treść</p>'),
+        ("tabela po innym nagłówku", '<p class="oj-ti-tbl">Tabela 1</p>' + poz_oj("Artykuł 1", "x")),
+        ("tabela niedomknięta", '<p class="oj-ti-tbl">SPIS TREŚCI</p><table><tr><td>Artykuł 1 treść')):
+    sprawdz(core._strip_html(core._bez_spisu_eu(html)) == core._strip_html(html),
+            f"tekst pierwotny: {opis} — bez zmian")
+GRANICE = ('<div><p class="oj-ti-tbl">Spis&#160;treści</p>' + poz_oj("Artykuł 1", "Spis")
+           + ' Treść poza tabelą ' + poz_oj("Artykuł 2", "Druga tabela") + '</div>'
+           + poz_oj("Artykuł 3", "Poza blokiem"))
+t15 = core._strip_html(core._bez_spisu_eu(GRANICE))
+sprawdz("Spis" not in t15 and "Treść poza tabelą" in t15 and "Druga tabela" in t15
+        and "Poza blokiem" in t15,
+        "tekst pierwotny: spis kończy tekst poza tabelą i koniec elementu nadrzędnego")
+t15 = core._strip_html(core._bez_spisu_eu('<div><p class="oj-ti-tbl">SPIS TREŚCI</p>'
+                                          + poz_oj("Artykuł 1", "Spis") + '<p>Artykuł 1 Treść.</p></div>'))
+sprawdz(t15.strip() == "Artykuł 1 Treść.", "tekst pierwotny: spis kończy pierwszy element inny niż tabela")
+# nagłówek bez „</p>” (HTML domyka akapit przed <div> albo <p>): spis kończy się na nim
+for nast in ('<div><p>Artykuł 1 Treść przepisu.</p></div>', '<p>Artykuł 1 Treść przepisu.</p>'):
+    html = ('<p class="oj-ti-tbl">SPIS TREŚCI' + nast
+            + '<table><tr><td>Tabela normatywna</td></tr></table><p>Artykuł 2 Inny przepis.</p>')
+    t15 = core._strip_html(core._bez_spisu_eu(html))
+    sprawdz("Treść przepisu" in t15 and "Tabela normatywna" in t15 and "Inny przepis" in t15,
+            f"tekst pierwotny: nagłówek bez </p>, potem {nast[:5]!r} — treść zostaje")
+# encje odstępu przed pierwszą tabelą i między tabelami nie kończą spisu
+for odstep in (" ", "\u00a0", "&nbsp;", "&#160;", "&#xA0;"):
+    html = ('<div><p class="oj-ti-tbl">SPIS TREŚCI</p>' + odstep + poz_oj("Artykuł 65", "Trwałość")
+            + odstep + poz_oj("Artykuł 66", "Inny") + '</div>' + art_oj(65, "Trwałość", "1. Treść pełna."))
+    t15 = core._strip_html(core._bez_spisu_eu(html))
+    sprawdz(t15.count("Artykuł 65") == 1 and "Artykuł 66" not in t15,
+            f"tekst pierwotny: odstęp {odstep!r} przed i między tabelami — spis usunięty")
+
 print(f"\n{'OK' if not bledy else f'BŁĘDY: {bledy}'}")
 sys.exit(1 if bledy else 0)

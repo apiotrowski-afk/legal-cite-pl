@@ -130,6 +130,16 @@ _odn_cache: dict[str, dict] = {}
 _zlepki: dict[tuple[str, str], str] = {}
 
 
+def _wskazowka_indeksu(art: str) -> str:
+    """Numer z samych cyfr, którego nie ma w akcie, bywa artykułem z indeksem
+    górnym po utracie formatowania (385¹ → „3851”, także po normalizacji NFKC
+    opisu narzędzia). Nie zgadujemy, który to przepis — tylko podpowiedź zapisu."""
+    if re.fullmatch(r"\d{2,}", art):
+        return (" Jeśli to artykuł z indeksem górnym, zapisz indeks w nawiasie "
+                "(np. art. 385[1], nie 3851).")
+    return ""
+
+
 def _klucz_pl(info: dict) -> str:
     return f"PL:{info['pub']}:{info['year']}:{info['pos']}"
 
@@ -480,6 +490,9 @@ def _legenda_zmian(tekst: str) -> dict[str, str]:
 # tytuł ze spisu, a ustęp „nie znaleziony” (#15). Usuwamy spis po znacznikach
 # źródła, przed zamianą na tekst; wybór artykułu się nie zmienia.
 _KLASY_SPISU_EU = frozenset({"title-toc", "toc-item"})
+# tekst pierwotny z Dz.U. UE (format „oj-”): spis to akapit „oj-ti-tbl” z napisem
+# „SPIS TREŚCI” i tabele tuż po nim; część normatywna (enc_1) obejmuje też artykuły
+_NAGLOWEK_SPISU_OJ = "oj-ti-tbl"
 
 
 # elementy, przed którymi HTML domyślnie zamyka otwarty akapit
@@ -502,7 +515,12 @@ class _SpisEU(_HTMLParser):
     albo napisem „class=” w innym atrybucie) i <p/> samozamykające się. Stos
     otwartych elementów dokumentu: akapit spisu kończy „</p>”, element blokowy
     (HTML zamyka wtedy akapit domyślnie) albo zamknięcie jego przodka (</td>);
-    niedomknięte lub zbłąkane znaczniki wewnątrz akapitu granicy nie przesuwają."""
+    niedomknięte lub zbłąkane znaczniki wewnątrz akapitu granicy nie przesuwają.
+
+    Tekst pierwotny („oj-”): akapit „oj-ti-tbl” o treści „SPIS TREŚCI” i tabele
+    stojące tuż po nim na tym samym poziomie. Spis kończy pierwszy inny element,
+    tekst poza tabelą albo koniec elementu nadrzędnego; tabela niedomknięta
+    zostaje (granica niepewna)."""
 
     def __init__(self, tekst: str):
         super().__init__(convert_charrefs=False)
@@ -511,6 +529,8 @@ class _SpisEU(_HTMLParser):
             self._linie.append(m.end())
         self._tekst, self._od, self._poziom, self.zakresy = tekst, None, 0, []
         self._stos: list[str] = []
+        self._oj: dict | None = None       # otwarty akapit „oj-ti-tbl”
+        self._oj_spis: dict | None = None  # spis „oj-”: od, do, poziom, tabel
 
     def _poz(self) -> int:
         linia, kolumna = self.getpos()
@@ -527,19 +547,63 @@ class _SpisEU(_HTMLParser):
             self.zakresy.append((self._od, do))
             self._od = None
 
+    def _koniec_naglowka_oj(self, do: int) -> None:
+        tekst = re.sub(r"\s+", " ", _html.unescape("".join(self._oj["tekst"]))).strip()
+        if tekst.upper() == "SPIS TREŚCI":
+            self._oj_spis = {"od": self._oj["od"], "do": do, "poziom": self._oj["poziom"], "tabel": 0}
+        self._oj = None
+
+    def _koniec_spisu_oj(self) -> None:
+        s, self._oj_spis = self._oj_spis, None
+        if s["tabel"]:                     # sam nagłówek bez tabel — bez zmian
+            self.zakresy.append((s["od"], s["do"]))
+
+    def _koniec_znacznika(self) -> int:
+        return self._tekst.index(">", self._poz()) + 1
+
     def handle_starttag(self, tag, attrs):
+        if self._oj is not None and tag in _ZAMYKA_P:
+            self._koniec_naglowka_oj(self._poz())
         if tag in _ZAMYKA_P:
             self._zamknij(self._poz())
             if "p" in self._stos:          # element blokowy domyka otwarty <p>
                 del self._stos[len(self._stos) - 1 - self._stos[::-1].index("p"):]
+        # granica spisu „oj-” dopiero po domknięciu akapitu (stos jak w HTML)
+        if self._oj_spis and len(self._stos) <= self._oj_spis["poziom"] and tag != "table":
+            self._koniec_spisu_oj()
         if tag == "p" and self._spis(attrs):
             self._od, self._poziom = self._poz(), len(self._stos)
+        if tag == "p" and self._klasa(attrs, _NAGLOWEK_SPISU_OJ):
+            self._oj = {"od": self._poz(), "tekst": [], "poziom": len(self._stos)}
         if tag not in _PUSTE:
             self._stos.append(tag)
 
+    @staticmethod
+    def _klasa(attrs, nazwa: str) -> bool:
+        return any(k == "class" and v and nazwa in re.split(r"[ \t\n\f\r]+", v) for k, v in attrs)
+
+    def handle_data(self, data):
+        if self._oj is not None:
+            self._oj["tekst"].append(data)
+        elif (self._oj_spis and _html.unescape(data).strip()
+              and len(self._stos) <= self._oj_spis["poziom"]):
+            self._koniec_spisu_oj()        # tekst między tabelami — koniec spisu
+
+    def handle_entityref(self, name):
+        self.handle_data(f"&{name};")
+
+    def handle_charref(self, name):
+        self.handle_data(f"&#{name};")
+
     def handle_startendtag(self, tag, attrs):
+        if self._oj is not None and tag in _ZAMYKA_P:
+            self._koniec_naglowka_oj(self._poz())
         if tag in _ZAMYKA_P:
             self._zamknij(self._poz())
+            if "p" in self._stos:
+                del self._stos[len(self._stos) - 1 - self._stos[::-1].index("p"):]
+        if self._oj_spis and len(self._stos) <= self._oj_spis["poziom"]:
+            self._koniec_spisu_oj()
         if tag == "p" and self._spis(attrs):
             od = self._poz()
             self.zakresy.append((od, od + len(self.get_starttag_text())))
@@ -548,7 +612,9 @@ class _SpisEU(_HTMLParser):
         if tag in _PUSTE:                  # „</br>” z XHTML nie zamyka niczego
             return
         if tag == "p" and self._od is not None:   # </p> kończy akapit ze znacznikiem
-            self._zamknij(self._tekst.index(">", self._poz()) + 1)
+            self._zamknij(self._koniec_znacznika())
+        if tag == "p" and self._oj is not None:
+            self._koniec_naglowka_oj(self._koniec_znacznika())
         if tag not in self._stos:          # zbłąkany znacznik zamykający: pomiń
             return
         i = len(self._stos) - 1 - self._stos[::-1].index(tag)
@@ -556,14 +622,22 @@ class _SpisEU(_HTMLParser):
         if self._od is not None and i < self._poziom:
             self._zamknij(self._poz())     # koniec przodka (</td>, </div>) zamyka
                                            # akapit domyślnie, przed swoim znacznikiem
+        s = self._oj_spis
+        if s and i == s["poziom"] and tag == "table":
+            s["do"], s["tabel"] = self._koniec_znacznika(), s["tabel"] + 1
+        elif s and i < s["poziom"]:
+            self._koniec_spisu_oj()        # koniec elementu nadrzędnego
 
     def close(self):
         super().close()
         self._zamknij(len(self._tekst))
+        if self._oj_spis:
+            self._koniec_spisu_oj()        # do ostatniej domkniętej tabeli
 
 
 def _bez_spisu_eu(raw_html: str) -> str:
-    """Usuwa akapity spisu treści (klasy „title-toc”, „toc-item”). Gdy parser
+    """Usuwa spis treści: akapity „title-toc”/„toc-item” (wersje skonsolidowane)
+    i nagłówek „SPIS TREŚCI” z tabelami (tekst pierwotny, „oj-”). Gdy parser
     nie poradzi sobie z dokumentem — tekst bez zmian, wybór jak dotąd."""
     try:
         p = _SpisEU(raw_html)
@@ -573,7 +647,10 @@ def _bez_spisu_eu(raw_html: str) -> str:
         logger.warning("spis UE: parser HTML blad=%s — bez usuwania spisu", type(e).__name__)
         return raw_html
     out, poz = [], 0
-    for od, do in p.zakresy:
+    for od, do in sorted(p.zakresy):
+        if od < poz:                       # zakres wewnątrz już usuniętego
+            poz = max(poz, do)
+            continue
         out += [raw_html[poz:od], " "]
         poz = do
     return "".join(out) + raw_html[poz:]
@@ -1452,7 +1529,7 @@ async def _odpowiedz_tekst_u(info: dict, art: str, ustep: str | None, ref: str) 
     klucz = _kanon_art(art)
     trafienia = od.znajdz(klucz) if klucz else []
     if not trafienia:
-        return f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu."
+        return f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu.{_wskazowka_indeksu(art)}"
     jedn = trafienia[0]
     w = pdf_tj.wiernosc_pdftotext(jedn, od.raw_tok, od.wyjasnienia) if od.raw_tok else None
     if w is None or not w.ok:
@@ -1534,7 +1611,9 @@ async def _odpowiedz_pl(info: dict, art: str, ustep: str | None, ref: str) -> st
             # artykułu; inaczej oddałaby wszystkie wydrukowane brzmienia naraz
             result = extract_pl_article(text, art, ustep)
         if not result:
-            return f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu."
+            # pusty wynik bywa też brakiem ustępu w istniejącym artykule — wtedy bez podpowiedzi indeksu
+            return (f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu."
+                    f"{'' if ustep else _wskazowka_indeksu(art)}")
         podstawa = _podstawa_tekstu(info)
         return (f"📜 **{info['name']}**, {ref}\n(źródło: api.sejm.gov.pl, tekst urzędowy HTML)"
                 f"{podstawa}\n\n{result}{_dla_modelu_html(info)}")
@@ -1599,7 +1678,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
             return _odmowa_pdf(info, ref, ident, adres, url_pdf,
                                "artykuł jest w starszym tekście jednolitym, a w odczycie "
                                "najnowszego go nie ma", starszy_id)
-        return f"❌ {ref} nie znaleziony w {info['name']} ({adres}). Sprawdź numer artykułu."
+        return f"❌ {ref} nie znaleziony w {info['name']} ({adres}). Sprawdź numer artykułu.{_wskazowka_indeksu(art)}"
     if not od.monotoniczne:
         return _odmowa_pdf(info, ref, ident, adres, url_pdf,
                            "numery artykułów w odczycie nie rosną w kolejności dokumentu, "
