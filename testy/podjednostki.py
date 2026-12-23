@@ -58,8 +58,10 @@ async def main():
         print("ok " if ok else "ZLE", cyt, "" if ok else "| " + r[:300].replace("\n", " "))
     for cyt, data, fragment in DODANE:
         r = await core.verify_article(cyt)
+        # brzmienie = odpowiedź bez wycinków nowelizacji (te przytaczają też zmiany oczekujące, z datą)
+        brzmienie = r.split("\nSprawdzenie nowelizacji po tym tekście jednolitym", 1)[0]
         if DZIS < data:
-            ok = (not r.startswith("❌") and fragment not in r and "Pominięto" in r
+            ok = (not r.startswith("❌") and fragment not in brzmienie and "Pominięto" in r
                   and f"{data:%d.%m.%Y}" in r)
         else:
             ok = not r.startswith("❌") and fragment in r and "Pominięto" not in r
