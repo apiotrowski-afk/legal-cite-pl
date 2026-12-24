@@ -31,7 +31,6 @@ import logging
 import re
 import subprocess
 import time
-import unicodedata
 
 import httpx
 
@@ -248,49 +247,20 @@ def _numer(art: str) -> str | None:
             rf'(?![\d\w\[{_SUP}])')
 
 
-# wyliczenie artykułów po „art.”/„art. art.”: „art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 6¹ i 6²”,
-# „art. 1 i 6[1]”, „art. 1 i 6 1” (indeks po zdjęciu znaczników HTML), „art. 6¹ᵃ”
-_SUP = "¹²³⁴⁵⁶⁷⁸⁹⁰ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"
-_SEP_ART = r'(?:,|\bi\b|\boraz\b|\blub\b|[–-])'
-_NR_ART = rf'\d+[a-z]{{0,3}}(?:\s?[{_SUP}]+|\[\d+[a-z]*\]|\s\d+[a-z]?(?=\s*(?:{_SEP_ART}|\s|$)))?'
-_WYLICZENIE_ART_RE = re.compile(rf'(?<![\w.])art\.\s*(?:art\.\s*)?({_NR_ART}(?:\s*{_SEP_ART}\s*{_NR_ART})*)', re.I)
-
-
-def _kanon_art(x: str) -> str:
-    """Jedna postać numeru artykułu do porównań: „6¹” = „6[1]” = „6 1” = „6^1” → „6_1”,
-    „6¹ᵃ” = „6[1a]” → „6_1a”, „12a” → „12a” (zwykły „61” zostaje „61”)."""
-    x = x.strip().lower()
-    m = re.fullmatch(rf'(\d+[a-z]{{0,3}})(?:\s?([{_SUP}]+)|\[(\d+[a-z]*)\]|\^(\d+[a-z]*)|\s(\d+[a-z]?))?', x)
-    if not m:
-        return x
-    indeks = m.group(2) and unicodedata.normalize("NFKC", m.group(2)) or m.group(3) or m.group(4) or m.group(5)
-    return f"{m.group(1)}_{indeks}" if indeks else m.group(1)
-
-
 def _wymienia(segment: str, art: str) -> bool:
     """Czy nowelizacja wymienia artykuł: „art. 118”, zakres „art. 12–15” albo wyliczenie
-    „w art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 1 i 6[1]” (przegląd Astry 15.12: bez
-    wyliczeń „art. 1 i 2” dawało dla art. 2 „nie wymienia”, a to wykluczało A → B → A)."""
+    „w art. 1 i 2”, „art. 5, 7–9 oraz 12a”, „art. 1 i 6¹”, „art. 1 i 6 1.” (ten sam parser
+    numerów co wybór przepisów zmieniających, `_art_w_glowie`). Bez wyliczeń „art. 1 i 2”
+    dawało dla art. 2 „nie wymienia”, a to wykluczało A → B → A."""
     numer = _numer(art)
     if not numer:
         return False
     if re.search(rf'(?<![\w.])art\.\s*{numer}', segment, re.I):
         return True
-    cel = _kanon_art(art)
-    for m in _WYLICZENIE_ART_RE.finditer(segment):
-        czesci = re.split(rf'\s*({_SEP_ART})\s*', m.group(1), flags=re.I)
-        pozycje, separatory = czesci[0::2], czesci[1::2]
-        for i, poz in enumerate(pozycje):
-            if _kanon_art(poz) == cel:
-                return True
-            # zakres „7–9”, „5a–5c”, „6¹–6³”: gdy numer bazowy artykułu leży między numerami
-            # bazowymi granic, uznajemy, że zakres może go obejmować — niepewność to „mogła
-            # zmienić”, nie „nie wymienia” (przegląd Astry 15.12)
-            if i > 0 and separatory[i - 1] in "–-":
-                lo, hi, nr = (re.match(r'\d+', x.strip()) for x in (pozycje[i - 1], poz, art))
-                if lo and hi and nr and int(lo.group()) <= int(nr.group()) <= int(hi.group()):
-                    return True
-    return False
+    try:
+        return _art_w_glowie(segment, art)
+    except NiepewnyOdczyt:
+        return True     # niepełny zapis indeksu: „mogła zmienić”, nie „nie wymienia”
 
 
 def _uchyla(segment: str, art: str, rozdzial: str | None) -> bool:
@@ -1035,8 +1005,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     taki_sam = bool(nast and stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n))
     return wynik(f"nieustalone — między tym tekstem a {dzien:%d.%m.%Y} weszły w życie nowelizacje "
                  "ustawy" + (", a kolejny tekst jednolity ma to samo brzmienie, ale przed tym dniem i "
-                             "po nim weszły w życie nowelizacje, które mogły dotknąć artykułu (wymieniają "
-                             "go albo ich treści nie sprawdzono) — zmiana mogła obowiązywać przejściowo"
+                             "po nim weszły w życie nowelizacje, które mogły dotknąć artykułu (rozpoznano "
+                             "możliwą zmianę albo nie udało się sprawdzić ich treści) — zmiana mogła obowiązywać przejściowo"
                              if taki_sam else
                              ", a kolejny tekst jednolity ma inne brzmienie" if nast else
                              ", a nowszego tekstu jednolitego jeszcze nie ma")

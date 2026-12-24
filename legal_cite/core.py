@@ -1871,7 +1871,7 @@ async def _akt_z_adresu(tekst: str) -> dict | str | None:
         # „akt jednorazowy” w ELI to akt jednego zdarzenia (ratyfikacja, utworzenie uczelni,
         # obszar Natura 2000), a nie akt nieobowiązujący — ELI ma go jako IN_FORCE. Brzmienie
         # podajemy z ostrzeżeniem; odmowa zostaje dla „uchylony” i „wygaśnięcie aktu”
-        # (stres-test 9.11.2026: 53 odmowy, wg Astry zbędne; decyzja Adama 11.11.2026).
+        # (stres-test 9.11.2026: 53 odmowy uznane za zbędne).
         if meta.get("status") == "akt jednorazowy":
             wynik["jednorazowy"] = True
     _akty_z_adresu[klucz] = (time.time(), wynik)

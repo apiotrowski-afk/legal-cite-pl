@@ -255,6 +255,9 @@ sprawdz(_wymienia("w art. 1 i 6[1] zmienia się wyrazy", "6[1]") and _wymienia("
         and _wymienia("w art. 1 i 6¹ᵃ zmienia się wyrazy", "6[1a]") and _wymienia("w art. 1 i 2 ORAZ 3 wyrazy", "3")
         and not _wymienia("w art. 1 i 6 1 zmienia się wyrazy", "6"),
         "bramka r4/3: wyliczenia z indeksami („6[1]”, „6 1”, „6¹ᵃ”) i „ORAZ”")
+sprawdz(_wymienia("uchyla się art. 1 i 6 1.", "6[1]") and _wymienia("uchyla się art. 1 i 6 1;", "6[1]")
+        and _wymienia("uchyla się art. 131[1a;", "131") and not _wymienia("uchyla się art. 61.", "6[1]"),
+        "indeks z PDF przed kropką i średnikiem; niepełny indeks → „mogła zmienić”; „61” ≠ 6¹")
 sprawdz(kp("kwota − 5 zł") != kp("kwota 5 zł"), "klucz porównania: minus z odstępem zostaje")
 sprawdz(kp("art. 6¹ ust. 1") == kp("art. 6[1] ust. 1") and kp("art. 6¹") != kp("art. 61"),
         "klucz porównania: „6¹” = „6[1]”, ale ≠ „61”")
