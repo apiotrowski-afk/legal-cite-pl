@@ -1253,33 +1253,3 @@ def klucz_porownania(s: str) -> str:
     bez_odn = unicodedata.normalize("NFKC", _rozdziel_indeksy(bez_odn)).replace(OPC, " ")
     liczby = [re.sub(r"[ \u00a0]", "", m.group(0)).replace("−", "-") for m in _LICZBA_RE.finditer(bez_odn)]
     return "".join(out) + "#" + "|".join(liczby)
-
-
-def slownik_html(html_teksty) -> set[str]:
-    """Słowa starszego tekstu jednolitego w HTML — słownik do naprawy sklejek."""
-    out: set[str] = set()
-    for t in html_teksty:
-        out.update(tokeny(t))
-    return out
-
-
-_NIE_RE = re.compile(r"\b([Nn]ie)([a-ząćęłńóśźż]{3,})\b")
-
-
-def napraw_sklejki(tekst: str, slownik: set[str]) -> tuple[str, int]:
-    """Warstwa tekstowa PDF-ów Dz.U. nie ma odstępu po „nie” przed niektórymi
-    wyrazami („niewięcej”, „niepóźniej”) — tak czytają ją oba czytniki, więc
-    nie jest to błąd konwertera, tylko druku. Rozdzielamy wyłącznie wtedy, gdy
-    sklejki nie ma w słowniku słów tego aktu (HTML), a jej reszta w nim jest."""
-    if not slownik:
-        return tekst, 0
-    ile = 0
-
-    def _f(m):
-        nonlocal ile
-        calosc, reszta = m.group(0), m.group(2)
-        if calosc.lower() not in slownik and reszta.lower() in slownik:
-            ile += 1
-            return f"{m.group(1)} {reszta}"
-        return calosc
-    return _NIE_RE.sub(_f, tekst), ile

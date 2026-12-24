@@ -1073,7 +1073,8 @@ def _kanon_art(raw_art: str) -> str | None:
     return s if re.fullmatch(r'\d+[a-ząćęłńóśźż]*(?:_\d+[a-ząćęłńóśźż]*)*', s) else None
 
 
-_SUB_RE = re.compile(r'<div class="unit unit_(?:para|pint|lett|tire|ustp)[^"]*" id="[^"]*" data-id="([^"]+)"')
+# „pass” to ustęp ustawy (art. 12 ust. 1 u.ś.u.d.e., t.j. 2024 — dwa brzmienia obok siebie, #17)
+_SUB_RE = re.compile(r'<div class="unit unit_(?:para|pass|pint|lett|tire|ustp)[^"]*" id="[^"]*" data-id="([^"]+)"')
 _JEDN_RE = re.compile(r'<div class="unit unit_')
 # (klucz aktu, numer artykułu, które wystąpienie) → (data wejścia w życie, czy
 # artykuł dodany): brzmienie wydrukowane w tekście jednolitym z wyprzedzeniem
@@ -1082,6 +1083,7 @@ _przyszle_jedn: dict[tuple, tuple] = {}
 # podjednostek; wartość NIEJEDNOZNACZNE = nie da się ustalić, które obowiązuje
 _uwagi_jedn: dict[tuple, list[str]] = {}
 NIEJEDNOZNACZNE = "NIEJEDNOZNACZNE"
+_POWTORZONY = "Liczba ustępów o tym samym numerze"
 
 
 def _uwaga_pominieta(opis: str, data: _dt.date) -> str:
@@ -1094,7 +1096,7 @@ def _opis_jednostki(data_id: str) -> str:
     typ, _, nr = data_id.partition("_")
     nr = nr.replace("_", "")
     return {"para": f"§/ust. {nr}", "pint": f"pkt {nr}", "lett": f"lit. {nr}",
-            "tire": "tiret", "ustp": f"ust. {nr}"}.get(typ, data_id)
+            "tire": "tiret", "ustp": f"ust. {nr}", "pass": f"ust. {nr}"}.get(typ, data_id)
 
 
 def _dzieci(html: str, start: int, end: int) -> list[tuple[str, int, int]]:
@@ -1161,11 +1163,22 @@ def _wybierz_podjednostki_html(html: str, mapa: dict[str, str], dzis: _dt.date,
                     uwagi.append(f"{_opis_jednostki(did)}: jedyne wydrukowane brzmienie "
                                  f"obowiązuje dopiero od {stan[0]:%d.%m.%Y}")
                 continue
-            daty = []
+            daty, odnosniki = [], []
             for i in idx:
                 _, x, y = dzieci[i]
-                odn = _PIERWSZY_ODNOSNIK_RE.search(html, x, y)
-                daty.append(_data_wejscia(mapa, odn.group(1)) if odn else None)
+                if did.startswith("pass_"):  # data punktu nie datuje całego ustępu
+                    nr = _wlasny_odnosnik_html(html, x, y)
+                else:
+                    odn = _PIERWSZY_ODNOSNIK_RE.search(html, x, y)
+                    nr = odn.group(1) if odn else None
+                odnosniki.append(nr)
+                daty.append(_data_wejscia(mapa, nr) if nr else None)
+            # dwa ustępy o tym samym numerze bez żadnego odnośnika (art. 19g ust. 1a ustawy
+            # o zawodach lekarza, t.j. 2024) — nic nie wskazuje na brzmienia w czasie
+            if did.startswith("pass_") and not any(odnosniki):
+                uwagi.append(f"⚠ {_POWTORZONY} ({_opis_jednostki(did)}) w pełnym tekście tego "
+                             f"artykułu: {len(idx)}, bez odnośnika o datach obowiązywania.")
+                continue
             wybor, nieznane = _wybierz_brzmienie(daty, dzis)
             if nieznane:
                 uwagi.append(NIEJEDNOZNACZNE)
@@ -1386,8 +1399,13 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
         raise Niejednoznaczne("; ".join(u for u in uwagi_pod if u != NIEJEDNOZNACZNE))
     if not _wiarygodny(tekst):
         return None
+    # ustęp powtórzony bez odnośników: wycinek objąłby tylko pierwszy z nich — zostaje cały artykuł
     if ustep:
-        tekst = _cut_ustep(tekst, ustep)
+        opis = _opis_jednostki(f"pass_{_kanon_art(ustep) or ustep}")
+        if any(f"{_POWTORZONY} ({opis})" in u for u in uwagi_pod):
+            tekst += f"\n\n⚠ Powyżej cały artykuł, bo {opis} występuje w nim więcej niż raz."
+        else:
+            tekst = _cut_ustep(tekst, ustep)
         if not tekst:
             return None
 
@@ -1686,7 +1704,6 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
 
     # starszy tekst jednolity w HTML — niezależne źródło do porównania
     html_teksty: list[str] = []
-    slownik: set[str] = set()
     data_html = ""
     if starszy:
         await _fetch_pl(info)
@@ -1694,7 +1711,6 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         if key in _html_cache:
             jedn = _jednostki_html(key, _html_cache[key])
             html_teksty = [t for n, t, _ in jedn if n == klucz]
-            slownik = pdf_tj.slownik_html(t for _, t, _ in jedn)
         data_html = starszy["meta"].get("announcementDate") or ""
 
     if not trafienia:
@@ -1784,7 +1800,9 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                          if awaria_html else
                          f"artykułu nie ma w t.j. {starszy_id} (HTML) — dodany później"
                          if starszy_id else "brak starszego t.j. w HTML do porównania")
-        tekst, ile = pdf_tj.napraw_sklejki(jedn.czysty(), slownik)
+        # pisownia dokładnie jak w PDF: „niezawarcia” i „niewięcej” zostają łącznie, bo tak
+        # drukuje je Dz.U. — rozdzielanie zmieniało urzędowy zapis (#17)
+        tekst = jedn.czysty()
         zrodlo = "nieurzedowy_odczyt_pdf"
         wiernosc = ("zaliczona_pdftotext_bez_porownania_html_awaria_eli"
                     if awaria_html else "zaliczona_pdftotext")
@@ -1792,9 +1810,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                     f"⚠ NIEURZĘDOWY ODCZYT z urzędowego PDF: {od.konwerter}; "
                     f"PDF sha256 {od.sha256[:16]}…; wiążący jest PDF: {url_pdf}\n"
                     f"Kontrola odczytu: warstwa tekstowa PDF ({od.pdftotext}) — {kontrola_pdf}; "
-                    f"względem starszego t.j.: {opis_html}"
-                    + (f"; rozdzielono {ile} wyrazów sklejonych w warstwie PDF" if ile else "")
-                    + ")")
+                    f"względem starszego t.j.: {opis_html})")
 
     if ustep:
         tekst = _cut_ustep(tekst, ustep)
