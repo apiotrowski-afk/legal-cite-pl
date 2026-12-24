@@ -81,7 +81,7 @@ async def main():
         sprawdz(bool(tekst) and any("eur-lex.europa.eu" in a for a in wolane),
                 f"{status} bez Location → kolejne źródło (EUR-Lex)")
 
-    # funkcja nie śledzi przekierowań sama, nawet gdy klient ma follow_redirects=True
+    # wyłączamy automatyczne przekierowania klienta także przy follow_redirects=True
     widziane = []
 
     def na_http(req):
