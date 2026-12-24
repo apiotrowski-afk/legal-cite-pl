@@ -656,6 +656,28 @@ def _bez_spisu_eu(raw_html: str) -> str:
     return "".join(out) + raw_html[poz:]
 
 
+async def _get_https(c: httpx.AsyncClient, url: str, max_przekierowan: int = 5) -> httpx.Response:
+    """GET wyłącznie po HTTPS, z ręcznym śledzeniem przekierowań.
+
+    CELLAR odpowiada na zapytanie HTTPS przekierowaniem 303 na adres `http://…/cellar/…`;
+    ten sam adres działa po HTTPS, więc każde przekierowanie na HTTP podnosimy do HTTPS.
+    Bez tego tekst aktu UE szedłby siecią bez szyfrowania i mógłby zostać podmieniony.
+    """
+    for _ in range(max_przekierowan + 1):
+        adres = httpx.URL(url)
+        if adres.scheme == "http":
+            adres = adres.copy_with(scheme="https")
+        if adres.scheme != "https":
+            raise httpx.UnsupportedProtocol(f"niedozwolony protokół: {adres.scheme}")
+        resp = await c.get(adres, follow_redirects=False)
+        # 3xx bez nagłówka Location (np. 304) to zwykła odpowiedź: _fetch_eu przejdzie
+        # wtedy do kolejnego źródła, tak jak przy automatycznym śledzeniu przekierowań
+        if not resp.has_redirect_location:
+            return resp
+        url = str(adres.join(resp.headers["location"]))
+    raise httpx.TooManyRedirects("za dużo przekierowań", request=resp.request)
+
+
 async def _fetch_eu(info: dict) -> str | None:
     """Pobiera polski tekst aktu UE — najpierw z CELLAR, potem z EUR-Lex.
 
@@ -673,12 +695,12 @@ async def _fetch_eu(info: dict) -> str | None:
 
     zrodla = (
         ("CELLAR",
-         f"http://publications.europa.eu/resource/celex/{_quote(info['celex'], safe='')}",
+         f"https://publications.europa.eu/resource/celex/{_quote(info['celex'], safe='')}",
          {**_HEADERS, "Accept": "application/xhtml+xml", "Accept-Language": "pl"}),
         # akty sprzed 1.05.2004 r. z polskiego wydania specjalnego nie mają XHTML,
         # tylko HTML w starym formacie EUR-Lexu (pełny tekst polski) i PDF
         ("CELLAR",
-         f"http://publications.europa.eu/resource/celex/{_quote(info['celex'], safe='')}",
+         f"https://publications.europa.eu/resource/celex/{_quote(info['celex'], safe='')}",
          {**_HEADERS, "Accept": "text/html", "Accept-Language": "pl"}),
         ("EUR-Lex",
          f"https://eur-lex.europa.eu/legal-content/PL/TXT/HTML/?uri=CELEX:{info['celex']}",
@@ -686,9 +708,9 @@ async def _fetch_eu(info: dict) -> str | None:
     )
     for nazwa, url, headers in zrodla:
         try:
-            async with httpx.AsyncClient(follow_redirects=True, timeout=30,
+            async with httpx.AsyncClient(follow_redirects=False, timeout=30,
                                          headers=headers) as c:
-                resp = await c.get(url)
+                resp = await _get_https(c, url)
         except httpx.HTTPError:
             continue
         # 202 = bramka WAF EUR-Lexu zwracająca stronę-wyzwanie zamiast aktu; próg długości
