@@ -849,13 +849,23 @@ def _zrodlo(wpis: dict) -> str:
     return f"t.j. {adres} z {wpis['data']:%d.%m.%Y}, {rodzaj}"
 
 
+def _sama_tresc(s: str | None) -> str:
+    """Artykuł bez nagłówka „Art. N.” — źródło czasem myli „l” z „1” w numerze („Art. 5891.” = art. 589l) —
+    i bez adnotacji narzędzia o naprawionym numerze i o dopisanym odstępie."""
+    return re.sub(r'\n\n⚠ (?:Źródło drukuje numer|HTML z ELI ma tu sklejone)[^\n]*', '',
+                  re.sub(r'^\s*Art\.\s*\S+?\s*\.', '', s or ""))
+
+
+def _pisownia_w_kolejnym(a: str, b: str, nast: dict) -> str:
+    """Uwaga, gdy kolejny tekst ma tę samą treść z innymi odstępami („niepóźniej”); inaczej ""."""
+    from legal_cite import pdf_tj
+    pary = pdf_tj.roznice_pisowni(_sama_tresc(a), _sama_tresc(b))
+    return pdf_tj.uwaga_pisowni(pary, f"w kolejnym tekście ({_zrodlo(nast)})") if pary else ""
+
+
 def _taki_sam(a: str, b: str) -> bool:
     from legal_cite import pdf_tj
-    # bez nagłówka „Art. N.” — źródło bywa myli „l” z „1” w numerze („Art. 5891.” = art. 589l)
-    # i bez adnotacji narzędzia o naprawionym numerze (⚠ Źródło drukuje numer…)
-    bez = lambda s: re.sub(r'\n\n⚠ Źródło drukuje numer[^\n]*', '',  # noqa: E731
-                           re.sub(r'^\s*Art\.\s*\S+?\s*\.', '', s or ""))
-    return pdf_tj.klucz_porownania(bez(a)) == pdf_tj.klucz_porownania(bez(b))
+    return pdf_tj.klucz_porownania(_sama_tresc(a)) == pdf_tj.klucz_porownania(_sama_tresc(b))
 
 
 def _dotyka(p: dict) -> bool:
@@ -1058,7 +1068,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                      f"({_zrodlo(nast)}), a po jednej stronie tego dnia w żadnej nowelizacji z okresu "
                      "nie rozpoznano zmiany tego artykułu (treść przeczytana; rozpoznanie wzmianek "
                      "o artykule jest heurystyczne).",
-                     "potwierdzone_identyczne_w_kolejnym_tj", baza, stan_b, tekst_b)
+                     "potwierdzone_identyczne_w_kolejnym_tj", baza, stan_b, tekst_b,
+                     _pisownia_w_kolejnym(tekst_b, tekst_n, nast))
     if (nast and stan_b == stan_n and stan_b in ("brak", "nie_obowiazuje")
             and (not any(_dotyka(p) for p in do_dnia) or not any(_dotyka(p) for p in po_dniu))):
         return wynik(f"potwierdzone — artykułu nie ma ani w tym tekście, ani w kolejnym "

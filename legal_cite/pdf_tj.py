@@ -1233,6 +1233,34 @@ def porownaj_z_html(jedn: Jednostka, html_teksty: list[str]) -> str:
     return "rozny"
 
 
+def roznice_pisowni(a: str, b: str) -> list[tuple[str, str]]:
+    """Miejsca, w których ten sam ciąg liter ma inne odstępy: [(zapis w a, zapis w b)], bez powtórzeń.
+    „nie później” / „niepóźniej”: porównanie treści tego nie widzi, bo pomija odstępy (#17).
+    Zakłada równe klucz_porownania(a) i klucz_porownania(b); przy innych słowach zwraca []."""
+    ta, tb = tokeny(a), tokeny(b)
+    if "".join(ta) != "".join(tb):
+        return []
+    out, i, j = [], 0, 0
+    while i < len(ta) and j < len(tb):
+        ga, gb = [ta[i]], [tb[j]]
+        i, j = i + 1, j + 1
+        while (d := sum(map(len, ga)) - sum(map(len, gb))):
+            if d < 0:
+                ga.append(ta[i]); i += 1
+            else:
+                gb.append(tb[j]); j += 1
+        # odstęp przy cyfrach to skład (indeksy górne, numery), nie pisownia wyrazów
+        if ga != gb and "".join(ga).isalpha():
+            out.append((" ".join(ga), " ".join(gb)))
+    return list(dict.fromkeys(out))
+
+
+def uwaga_pisowni(pary: list[tuple[str, str]], gdzie: str) -> str:
+    opis = "; ".join(f"„{tam}” zamiast „{tu}”" for tu, tam in pary[:10])
+    wiecej = f" i {len(pary) - 10} innych" if len(pary) > 10 else ""
+    return f"\n\n⚠ Pisownia łączna i rozdzielna: {gdzie} artykuł ma zapis {opis}{wiecej}."
+
+
 # wyrażenie liczbowe z tym, co zmienia jego wartość: znak, separator dziesiętny, ułamek, %/‰
 _LICZBA_RE = re.compile(r"(?:(?<![\w.,])[-−][ \u00a0]?(?=\d))?\d+(?:[.,/]\d+)*(?:[ \u00a0]?[%‰])?")
 

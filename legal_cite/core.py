@@ -128,6 +128,14 @@ _jedn_cache: dict[str, list] = {}
 _odn_cache: dict[str, dict] = {}
 # (klucz aktu, numer po naprawie) → numer, jaki wydrukowało źródło
 _zlepki: dict[tuple[str, str], str] = {}
+# Wyrazy sklejone w samym HTML z ELI (w jednym węźle tekstu), rozdzielone w PDF tego samego t.j.
+# Lista zamknięta form, które nie są słowami: z porównania HTML z PDF ustaw ze słownika
+# (25.12.2026, #17) — 11 miejsc w 7 ustawach, np. art. 65¹ u.r.p., 447 k.p.c., 279 k.p.k., 138o O.p.
+_SKLEJKI_HTML_RE = re.compile(
+    r"(?<!\w)(?:(?:([Ww])(razie|zakresie|przypadku|toku|sprawie)|(z)(dnia)|(rejonowy)(miejsca))(?!\w)"
+    r"|(w)(art\.)(?=\s*\d))")
+# (klucz aktu, treść artykułu po poprawce) → treść sprzed poprawki
+_przed_poprawka: dict[tuple[str, str], str] = {}
 
 
 def _wskazowka_indeksu(art: str) -> str:
@@ -1276,8 +1284,44 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
         if wklejony:
             out.append((wklejony.group(1).lower(), _strip_html(fragment[wklejony.start():]), None))
     out = _napraw_zlepki(key, out)
+    out = _napraw_sklejki_html(key, out)
     _jedn_cache[key] = out
     return out
+
+
+def _napraw_sklejki_html(key: str, jedn: list[tuple]) -> list[tuple]:
+    """Dopisuje odstęp zgubiony w HTML z ELI (_SKLEJKI_HTML_RE); poprawkę ogłasza _uwaga_sklejki."""
+    out = []
+    for num, tekst, data in jedn:
+        nowy = _SKLEJKI_HTML_RE.sub(
+            lambda m, t=tekst: m.group(0) if _w_cudzyslowie(t, m.start()) else _rozdziel_sklejke(m), tekst)
+        if nowy != tekst:
+            _przed_poprawka[(key, nowy)] = tekst
+        out.append((num, nowy, data))
+    return out
+
+
+def _w_cudzyslowie(tekst: str, poz: int) -> bool:
+    """Zapis przytoczony zostaje jak w źródle, bo bywa przedmiotem przepisu („wyrazy „…” zastępuje się…”).
+    Niezamknięty cudzysłów też wstrzymuje poprawkę."""
+    przed = tekst[:poz]
+    return przed.count("„") > przed.count("”") or przed.count("«") > przed.count("»") or przed.count('"') % 2 == 1
+
+
+def _rozdziel_sklejke(m: re.Match) -> str:
+    return " ".join(g for g in m.groups() if g)
+
+
+def _uwaga_sklejki(key: str, artykul: str, ustep: str | None) -> str:
+    """Uwaga o dopisanym odstępie. Przy ustępie szukamy sklejki w tym samym ustępie tekstu sprzed
+    poprawki: „w przypadku” w innym ustępie bywa zapisane poprawnie (przegląd Astry, 25.12)."""
+    przed = _przed_poprawka.get((key, artykul)) or ""
+    if przed and ustep:
+        przed = _cut_ustep(przed, ustep) or ""
+    pary = dict.fromkeys((m.group(0), _rozdziel_sklejke(m)) for m in _SKLEJKI_HTML_RE.finditer(przed)
+                         if not _w_cudzyslowie(przed, m.start()))
+    return "".join(f"\n\n⚠ HTML z ELI ma tu sklejone wyrazy („{zly}”); dopisano odstęp: „{dobry}”."
+                   for zly, dobry in pary)
 
 
 def _miedzy(poprz: str, nazwa: str, nast: str) -> bool:
@@ -1399,16 +1443,19 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
         raise Niejednoznaczne("; ".join(u for u in uwagi_pod if u != NIEJEDNOZNACZNE))
     if not _wiarygodny(tekst):
         return None
+    uwaga_odstepu = _uwaga_sklejki(key, tekst, ustep)
     # ustęp powtórzony bez odnośników: wycinek objąłby tylko pierwszy z nich — zostaje cały artykuł
     if ustep:
         opis = _opis_jednostki(f"pass_{_kanon_art(ustep) or ustep}")
         if any(f"{_POWTORZONY} ({opis})" in u for u in uwagi_pod):
+            uwaga_odstepu = _uwaga_sklejki(key, tekst, None)
             tekst += f"\n\n⚠ Powyżej cały artykuł, bo {opis} występuje w nim więcej niż raz."
         else:
             tekst = _cut_ustep(tekst, ustep)
         if not tekst:
             return None
 
+    tekst += uwaga_odstepu
     for u in uwagi_pod:
         tekst += "\n\n" + u
     zlepek = _zlepki.get((key, klucz))
@@ -1764,15 +1811,21 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         return _odmowa_pdf(info, ref, ident, adres, url_pdf,
                            f"kontrola warstwy tekstowej PDF {kontrola_pdf}", starszy_id)
 
+    pisownia: list[tuple[str, str]] = []
+    uwaga_odstepu = ""
     if rel == "identyczny":
         # Dwa niezależne źródła dają te same słowa: podajemy tekst urzędowy
         # (HTML), a najnowszy t.j. potwierdza, że artykuł się nie zmienił.
         tekst = next(h for h in html_teksty
                      if pdf_tj.klucz_porownania(h) == pdf_tj.klucz_porownania(jedn.tekst))
+        uwaga_odstepu = _uwaga_sklejki(_klucz_pl(info), tekst, ustep)
+        pisownia = _pisownia_w_pdf(tekst, jedn, ustep)
         zrodlo = "urzedowy_html"
         wiernosc = "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj"
         naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}; "
-                    f"brzmienie identyczne w najnowszym t.j. {adres} z {od.data_tj}, "
+                    + ("treść zgodna, różnice w rozdzieleniu wyrazów" if pisownia
+                       else "brzmienie identyczne")
+                    + f" w najnowszym t.j. {adres} z {od.data_tj}, "
                     f"dostępnym tylko w PDF — odczyt {od.konwerter}, kontrola pdftotext: "
                     f"{kontrola_pdf})")
     else:
@@ -1820,6 +1873,10 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     aktualnosc, akt_kod, pola_nowel = _aktualnosc_pl(zmieniajace, od.data_tj)
 
     uwagi = "".join("\n\n" + u for u in jedn.uwagi)
+    if zrodlo == "urzedowy_html":
+        uwagi = uwaga_odstepu + uwagi
+        if pisownia:
+            uwagi = pdf_tj.uwaga_pisowni(pisownia, f"w najnowszym t.j. ({adres}, odczyt PDF)") + uwagi
     if len(trafienia) > 1:
         uwagi += f"\n\n⚠ Tekst jednolity drukuje {len(trafienia)} brzmienia tego artykułu. "
         uwagi += (f"Powyżej brzmienie obowiązujące od {jedn.data:%d.%m.%Y}."
@@ -1838,8 +1895,20 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
             f"Aktualność: {aktualnosc}\n\n{tekst}{uwagi}\n\n"
             f"[dla modelu] zrodlo={zrodlo}; wiernosc={wiernosc}; aktualnosc={akt_kod}"
             f"{pola_nowel}; "
-            f"cytuj_jako=„{cytuj}”; nie_nazywaj_tekstem_urzedowym="
+            + ("pisownia=inna_w_najnowszym_tj; " if pisownia else "")
+            + f"cytuj_jako=„{cytuj}”; nie_nazywaj_tekstem_urzedowym="
             f"{'nie_dotyczy' if zrodlo == 'urzedowy_html' else 'tak'}")
+
+
+def _pisownia_w_pdf(html: str, jedn, ustep: str | None) -> list[tuple[str, str]]:
+    """Różnice odstępów między artykułem z HTML a odczytem PDF; przy ustępie — tylko z tego ustępu."""
+    from legal_cite import pdf_tj
+    if ustep:
+        a, b = _cut_ustep(html, ustep), _cut_ustep(jedn.czysty(), ustep)
+        if a and b and pdf_tj.klucz_porownania(a) == pdf_tj.klucz_porownania(b):
+            return pdf_tj.roznice_pisowni(a, b)
+        # ustępu nie da się wyciąć z odczytu PDF: lista z całego artykułu (uwaga mówi o artykule)
+    return pdf_tj.roznice_pisowni(html, jedn.tekst)
 
 
 # --- Dowolna ustawa po adresie Dz.U. (bez słownika) ---
