@@ -35,6 +35,9 @@ sprawdz(kod == "nieustalona_1_nowelizacji_po_tj" and "Bez daty w wykazie ELI" in
         "obok nowelizacji z datą i oczekującej: wymieniona osobno")
 sprawdz(core._aktualnosc_pl([STARA, {**BEZ, "date": ""}, {**BEZ, "date": None}], TJ)[1]
         == "nieustalona_1_nowelizacji_bez_daty", "pusta data i null = brak daty, bez powtórzeń")
+for zla in (" ", "0000-00-00", "2025-13-01", 20250901):
+    sprawdz(core._aktualnosc_pl([{**BEZ, "date": zla}], TJ)[1] == "nieustalona_1_nowelizacji_bez_daty",
+            f"data nieczytelna ({zla!r}) = brak daty")
 t, kod, pola = core._aktualnosc_pl([STARA], TJ)
 sprawdz(kod == "potwierdzona_wg_wykazu_eli" and "bez_daty" not in pola and "Bez daty" not in t,
         "same daty sprzed t.j.: bez zmian")
@@ -75,6 +78,11 @@ META.update({z["id"]: {"title": "Ustawa z dnia 1 sierpnia 2025 r.", "ELI": z["id
 r = asyncio.run(nd.dopisz_przepisy_zmieniajace(INFO, "5", ODP.format(core._aktualnosc_pl([*SZESC, BEZ], TJ)[2])))
 sprawdz("pominiete_za_duzo" not in r and "DU/2025/6:wymienia" in r and "DU/2024/1688:wymienia" in r,
         "6 nowelizacji z datą i 1 bez daty: wycinki zostają")
+SIEDEM = [*SZESC, {"id": "DU/2025/7", "date": "2025-09-01"}]
+r = asyncio.run(nd.dopisz_przepisy_zmieniajace(INFO, "5", ODP.format(core._aktualnosc_pl([*SIEDEM, BEZ], TJ)[2])))
+sprawdz("jest 7 nowelizacji, a przy 1 wykaz ELI nie podaje daty zmian" in r, "ponad limit: liczby podane osobno")
+r = asyncio.run(nd.dopisz_przepisy_zmieniajace(INFO, "5", ODP.format(core._aktualnosc_pl([NOWA, BEZ, {}], "2025-10-01")[2])))
+sprawdz("?:brak_identyfikatora" in r and "DU/2024/1688:wymienia" in r, "wpis bez identyfikatora nie usuwa pozostałych")
 sprawdz("akt uchylony" in nd._opis_bez_daty({"status": "uchylony"}), "status uchylenia podany")
 
 print("wszystko OK" if not bledy else f"{bledy} błędów")

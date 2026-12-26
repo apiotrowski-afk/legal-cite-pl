@@ -16,9 +16,9 @@ stan = {"html": False}
 def handler(req):
     u = str(req.url)
     if u.endswith("/DU/2000/1037"):
-        return httpx.Response(200, json={"references": {"Inf. o tekście jednolitym": [{"id": "DU/2024/18"}]}})
+        return httpx.Response(200, json={"ELI": "DU/2000/1037", "references": {"Inf. o tekście jednolitym": [{"id": "DU/2024/18"}]}})
     if u.endswith("/DU/2024/18"):
-        return httpx.Response(200, json={"textHTML": True, "announcementDate": "2023-12-07"})
+        return httpx.Response(200, json={"ELI": "DU/2024/18", "textHTML": True, "announcementDate": "2023-12-07"})
     if u.endswith("/text.html"):
         if stan["html"] and "2024/18" in u:
             return httpx.Response(200, text='<div class="unit unit_arti" id="a1" data-id="arti_1">'

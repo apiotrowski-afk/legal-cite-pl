@@ -690,10 +690,11 @@ async def dopisz_przepisy_zmieniajace(info: dict, art: str, odpowiedz: str) -> s
         return odpowiedz
     dopisek = " i nowelizacji bez daty w wykazie ELI" if any(not d for _, d, _ in nowele) else ""
     # limit liczy tylko nowelizacje z datą: wpis bez daty nie może odebrać odpowiedzi ich wycinków
-    if sum(1 for _, d, _ in nowele if d) > _MAKS_NOWEL:
+    z_data = sum(1 for _, d, _ in nowele if d)
+    if z_data > _MAKS_NOWEL:
+        osobno = (f", a przy {len(nowele) - z_data} wykaz ELI nie podaje daty zmian" if dopisek else "")
         return dolacz_sekcje(
-            odpowiedz, f"\n\nPrzepisy zmieniające: po tym tekście jednolitym jest {len(nowele)} nowelizacji"
-            f"{' (razem z nowelizacjami bez daty w wykazie ELI)' if dopisek else ''} — nie "
+            odpowiedz, f"\n\nPrzepisy zmieniające: po tym tekście jednolitym jest {z_data} nowelizacji{osobno} — nie "
             "przytaczam ich treści; możesz użyć verify_article z na_dzien (narzędzie spróbuje ustalić brzmienie "
             "i wskaże niepewności).", "przepisy_zmieniajace=pominiete_za_duzo")
     start = time.monotonic()
@@ -714,6 +715,10 @@ async def dopisz_przepisy_zmieniajace(info: dict, art: str, odpowiedz: str) -> s
                                  "przepisy_zmieniajace=nieobslugiwane_nie_ustawa")
         temat = _temat_ustawy(tytul)
         for ident, data, oczek in nowele:
+            if ident.count("/") != 2:   # wadliwy wpis ELI bez identyfikatora: nie ma czego pobrać ani zalinkować
+                wiersze.append("• wpis bez identyfikatora w wykazie ELI — niesprawdzony.")
+                pola.append("?:brak_identyfikatora")
+                continue
             zostalo = _BUDZET_S - (time.monotonic() - start)
             try:
                 if zostalo <= 1:

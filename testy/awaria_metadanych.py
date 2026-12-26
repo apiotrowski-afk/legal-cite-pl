@@ -11,7 +11,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from legal_cite import core
 
 AKT, TJ, STARSZY = "DU/1964/93", "DU/2024/1061", "DU/2023/1610"
-psuj: dict[str, list] = {}      # adres → kolejne awarie: "timeout" | "503" | "zla_tresc" | "404"
+psuj: dict[str, list] = {}      # adres → kolejne awarie: "timeout" | "503" | "404" | "zla_tresc" | "tytul_bledu" | "obcy_eli" | "zle_relacje"
+TRESCI = {"zla_tresc": lambda i: {"error": "awaria"},
+          "tytul_bledu": lambda i: {"title": "Service Unavailable", "status": 503},
+          "obcy_eli": lambda i: {"ELI": "DU/2000/1", "announcementDate": "2000-01-01"},
+          "zle_relacje": lambda i: {"ELI": i, "references": ["awaria"]}}
+bez_daty_tj = False
 bledy = 0
 
 
@@ -32,14 +37,14 @@ def handler(req):
         co = psuj[ident].pop(0)
         if co == "timeout":
             raise httpx.ReadTimeout("atrapa", request=req)
-        if co == "zla_tresc":
-            return httpx.Response(200, json={"error": "awaria"})
+        if co in TRESCI:
+            return httpx.Response(200, json=TRESCI[co](ident))
         return httpx.Response(int(co), json={"error": "awaria"})
     return {
         AKT: httpx.Response(200, json={"ELI": AKT, "announcementDate": "1964-04-23", "textHTML": True, "references": {
             "Inf. o tekście jednolitym": [{"id": TJ}, {"id": STARSZY}],
             "Akty zmieniające": [{"id": "DU/2018/1104", "date": "2018-07-09"}]}}),
-        TJ: httpx.Response(200, json={"ELI": TJ, "announcementDate": "2024-05-09", "textHTML": True}),
+        TJ: httpx.Response(200, json={"ELI": TJ, "announcementDate": "" if bez_daty_tj else "2024-05-09", "textHTML": True}),
         STARSZY: httpx.Response(200, json={"ELI": STARSZY, "announcementDate": "2023-07-28", "textHTML": True}),
         f"{AKT}/text.html": httpx.Response(200, text=html("Termin wynosi lat dziesięć.")),
         f"{TJ}/text.html": httpx.Response(200, text=html("Termin wynosi sześć lat.")),
@@ -71,10 +76,11 @@ async def pytaj():
 
 
 async def main():
+    global bez_daty_tj
     core.asyncio.sleep, spij = bez_czekania, core.asyncio.sleep
     try:
         for adres, nazwa in ((AKT, "ustawa"), (TJ, "najnowszy t.j.")):
-            for co in ("timeout", "503", "zla_tresc", "404"):
+            for co in ("timeout", "503", "404", *TRESCI):
                 czysc()
                 psuj.clear()
                 psuj[adres] = [co] * 2
@@ -87,16 +93,25 @@ async def main():
                 r = await pytaj()
                 sprawdz(r.startswith("📜") and "sześć lat" in r and "dziesięć" not in r and TJ in r,
                         f"{nazwa}, {co}: po powrocie API aktualne brzmienie bez restartu")
-            for co in ("timeout", "503"):
+            for co in ("timeout", "503", "zla_tresc"):
                 czysc()
                 psuj.clear()
                 psuj[adres] = [co]
                 r = await pytaj()
                 sprawdz("sześć lat" in r and "potwierdzona_wg_wykazu_eli" in r, f"{nazwa}, pojedynczy {co}: pomaga ponowienie")
+        czysc()
+        psuj.clear()
+        bez_daty_tj = True
+        r = await pytaj()
+        sprawdz("Aktualność: nieustalona" in r and "aktualnosc=nieustalona_brak_daty_tj" in r,
+                "HTML bez daty t.j.: aktualność nieustalona w tekście i w polach")
     finally:
         core.asyncio.sleep = spij
     t, kod, _ = core._aktualnosc_pl([], "")
     sprawdz(kod == "nieustalona_brak_daty_tj" and t.startswith("nieustalona"), "brak daty t.j.: aktualność nieustalona")
+    p = core._aktualnosc_pl([{"id": "DU/2024/1688"}], "")[2]
+    sprawdz("nowelizacje_bez_daty=DU/2024/1688" in p and "nowelizacje_po_tj=brak" not in p,
+            "brak daty t.j.: znana nowelizacja bez daty zostaje w polach")
     print("wszystko OK" if not bledy else f"{bledy} błędów")
     sys.exit(1 if bledy else 0)
 

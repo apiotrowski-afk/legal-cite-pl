@@ -262,27 +262,24 @@ class AwariaMetadanych(Exception):
 
 
 async def _pobierz_metadane(c: httpx.AsyncClient, ident: str) -> dict:
-    """Metadane aktu z ELI albo AwariaMetadanych; jedno ponowienie przy błędzie sieci i 5xx. Kod HTTP i treść
-    są sprawdzane, bo przy awarii API oddaje też JSON z opisem błędu, a akt bez wykazu t.j. wygląda jak akt,
-    który nigdy nie miał tekstu jednolitego."""
+    """Metadane aktu z ELI albo AwariaMetadanych; przy każdym niepowodzeniu jedno ponowienie. Odpowiedź musi
+    opisywać TEN akt (pole ELI): przeciążone API oddaje JSON bez tego pola, a akt bez wykazu t.j. wygląda
+    jak akt, który nigdy nie miał tekstu jednolitego."""
     url = f"https://api.sejm.gov.pl/eli/acts/{ident}"
+    powod = ""
     for proba in range(2):
+        if proba:
+            await asyncio.sleep(1)
         try:
             r = await (c.get(url, timeout=10) if proba else c.get(url))
-            if r.status_code < 500:
-                r.raise_for_status()
-                meta = r.json()
-                if isinstance(meta, dict) and any(meta.get(k) for k in (
-                        "ELI", "title", "address", "references", "announcementDate")):
-                    return meta
-                raise AwariaMetadanych(f"{ident}: nierozpoznana odpowiedź")
-            powod = f"HTTP {r.status_code}"
-        except httpx.TransportError as e:
-            powod = type(e).__name__
+            r.raise_for_status()
+            meta = r.json()
         except (httpx.HTTPError, ValueError) as e:
-            raise AwariaMetadanych(f"{ident}: {type(e).__name__}") from e
-        if not proba:
-            await asyncio.sleep(0.5)
+            powod = type(e).__name__
+            continue
+        if isinstance(meta, dict) and meta.get("ELI") == ident and isinstance(meta.get("references") or {}, dict):
+            return meta
+        powod = "nierozpoznana odpowiedź"
     raise AwariaMetadanych(f"{ident}: {powod}")
 
 
@@ -364,15 +361,24 @@ def _nowelizacje_po(zmieniajace: list[dict], data: str,
         return [], []
     dzis_iso = (dzis or _dt.date.today()).isoformat()
     po = sorted(((e.get("id") or "?", e.get("date") or "") for e in zmieniajace
-                 if (e.get("date") or "") > data), key=lambda x: (x[1], x[0]))
+                 if _data_iso(e.get("date")) and e["date"] > data), key=lambda x: (x[1], x[0]))
     return [x for x in po if x[1] <= dzis_iso], [x for x in po if x[1] > dzis_iso]
 
 
 def _nowelizacje_bez_daty(zmieniajace: list[dict]) -> list[str]:
-    """Akty zmieniające, przy których wykaz ELI nie podaje daty (zwykle wejście w życie zależne od zdarzenia,
-    np. decyzji Komisji: Dz.U. 2024 poz. 1688 przy ustawie o cudzoziemcach). Ogłoszenie przed t.j. ich nie
-    wyklucza: w próbie 697 ustaw 17 z 18 takich nowelizacji ogłoszono przed ostatnim t.j. (26.12.2026)."""
-    return sorted({e.get("id") or "?" for e in zmieniajace if not e.get("date")})
+    """Akty zmieniające bez daty zmian w wykazie ELI (np. Dz.U. 2024 poz. 1688 przy ustawie o cudzoziemcach).
+    Brak daty nie rozstrzyga, czy zmiany weszły w życie ani czy t.j. je uwzględnia. Ogłoszenie przed t.j. nie
+    uzasadnia pominięcia wpisu: wejście w życie bywa zależne od późniejszego zdarzenia."""
+    return sorted({e.get("id") or "?" for e in zmieniajace if not _data_iso(e.get("date"))})
+
+
+def _data_iso(wartosc) -> bool:
+    """Czy wartość jest datą RRRR-MM-DD. Zapis nieczytelny („0000-00-00”) porównany jako napis wyglądałby
+    jak data sprzed t.j. i potwierdzał aktualność."""
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", wartosc) and _dt.date.fromisoformat(wartosc))
+    except (TypeError, ValueError):
+        return False
 
 
 def _adres_dz_u(ident: str) -> str:
@@ -401,11 +407,17 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     Lista zamiast licznika: model może zacytować i sprawdzić konkretny akt.
     Nowelizacje oczekujące są osobno — nie zmieniają dzisiejszego brzmienia,
     ale zmienią je w podanym dniu (umowy, terminy)."""
+    bez_daty = _nowelizacje_bez_daty(zmieniajace)
+    opis_bez_daty = pole_bez_daty = ""
+    if bez_daty:
+        opis_bez_daty = (". Bez daty w wykazie ELI (nie wiadomo, czy i kiedy weszły w życie ani czy t.j. je "
+                         "uwzględnia): " + ", ".join(_adres_dz_u(i) for i in bez_daty))
+        pole_bez_daty = "; nowelizacje_bez_daty=" + ",".join(bez_daty)
     if not data_tj:     # bez daty t.j. nie ma z czym porównać wykazu; pusta lista nie znaczy „brak nowelizacji”
         return ("nieustalona — API ELI nie podaje daty tego tekstu jednolitego, więc nie wiadomo, które "
-                "nowelizacje weszły w życie po nim", "nieustalona_brak_daty_tj", "")
+                "nowelizacje weszły w życie po nim" + opis_bez_daty, "nieustalona_brak_daty_tj",
+                "; nowelizacje_po_tj=nieustalone; nowelizacje_oczekujace=nieustalone" + pole_bez_daty)
     weszle, oczekujace = _nowelizacje_po(zmieniajace, data_tj)
-    bez_daty = _nowelizacje_bez_daty(zmieniajace)
     if weszle:
         n = len(weszle)
         czas = ("weszła" if n == 1 else
@@ -425,12 +437,10 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     if oczekujace:
         tekst += (f". Oczekuje (jeszcze nie obowiązuje, data wg wykazu ELI): "
                   f"{_lista_nowelizacji(oczekujace)}")
-    if bez_daty:
-        tekst += (". Bez daty w wykazie ELI (nie wiadomo, czy i kiedy weszły w życie ani czy t.j. je uwzględnia): "
-                  + ", ".join(_adres_dz_u(i) for i in bez_daty))
+    tekst += opis_bez_daty
     pola = ("; nowelizacje_po_tj=" + (",".join(f"{i}@{d}" for i, d in weszle) or "brak")
             + "; nowelizacje_oczekujace=" + (",".join(f"{i}@{d}" for i, d in oczekujace) or "brak")
-            + ("; nowelizacje_bez_daty=" + ",".join(bez_daty) if bez_daty else ""))
+            + pole_bez_daty)
     return tekst, kod, pola
 
 
@@ -1611,16 +1621,14 @@ def _podstawa_tekstu(info: dict) -> str:
     if not zr or len(zr) != 3:
         return ""
     ident, data, zmieniajace = zr
-    if not data:
-        return f"\n(tekst jednolity {ident})"
     aktualnosc, _, _ = _aktualnosc_pl(zmieniajace, data)
-    return f"\n(tekst jednolity {ident} z {data})\nAktualność: {aktualnosc}"
+    return f"\n(tekst jednolity {ident}{f' z {data}' if data else ''})\nAktualność: {aktualnosc}"
 
 
 def _dla_modelu_html(info: dict) -> str:
     """Linia [dla modelu] dla ścieżki, w której najnowszy t.j. jest w HTML."""
     zr = _zrodlo.get(_klucz_pl(info))
-    if not zr or len(zr) != 3 or not zr[1]:
+    if not zr or len(zr) != 3:
         return ""
     ident, data, zmieniajace = zr
     _, kod, pola = _aktualnosc_pl(zmieniajace, data)
