@@ -7,6 +7,7 @@ nie pierwotne z dnia ogłoszenia.
 """
 from __future__ import annotations
 
+import asyncio
 import bisect
 import contextvars
 import datetime as _dt
@@ -256,6 +257,35 @@ _tj_cache: dict[str, tuple[float, list[dict]]] = {}
 _TJ_TTL = 6 * 3600
 
 
+class AwariaMetadanych(Exception):
+    """ELI nie oddało metadanych aktu (sieć, 5xx, treść, która nie opisuje aktu)."""
+
+
+async def _pobierz_metadane(c: httpx.AsyncClient, ident: str) -> dict:
+    """Metadane aktu z ELI albo AwariaMetadanych; jedno ponowienie przy błędzie sieci i 5xx. Kod HTTP i treść
+    są sprawdzane, bo przy awarii API oddaje też JSON z opisem błędu, a akt bez wykazu t.j. wygląda jak akt,
+    który nigdy nie miał tekstu jednolitego."""
+    url = f"https://api.sejm.gov.pl/eli/acts/{ident}"
+    for proba in range(2):
+        try:
+            r = await (c.get(url, timeout=10) if proba else c.get(url))
+            if r.status_code < 500:
+                r.raise_for_status()
+                meta = r.json()
+                if isinstance(meta, dict) and any(meta.get(k) for k in (
+                        "ELI", "title", "address", "references", "announcementDate")):
+                    return meta
+                raise AwariaMetadanych(f"{ident}: nierozpoznana odpowiedź")
+            powod = f"HTTP {r.status_code}"
+        except httpx.TransportError as e:
+            powod = type(e).__name__
+        except (httpx.HTTPError, ValueError) as e:
+            raise AwariaMetadanych(f"{ident}: {type(e).__name__}") from e
+        if not proba:
+            await asyncio.sleep(0.5)
+    raise AwariaMetadanych(f"{ident}: {powod}")
+
+
 async def _teksty_jednolite(info: dict) -> list[dict]:
     """Teksty jednolite aktu od najnowszego, z informacją, czy API daje HTML.
 
@@ -264,6 +294,10 @@ async def _teksty_jednolite(info: dict) -> list[dict]:
     aż do pierwszego z HTML — starsze nie są potrzebne. Od 2025 r. API ELI
     nie publikuje HTML dla Dz.U., więc najnowszy wpis bywa tylko w PDF, a
     pierwszy z HTML jest o rok lub dwa starszy. Na końcu listy oryginał aktu.
+
+    Bez metadanych aktu nie znamy tekstów jednolitych, a bez metadanych najnowszego
+    t.j. jego daty — wtedy lista jest pusta (odmowa). Wcześniej jeden błąd sieci
+    dawał oryginał z dnia ogłoszenia jako tekst aktualny (art. 118 k.c. z 1964 r.).
     """
     key = _klucz_pl(info)
     if key in _tj_cache and time.monotonic() - _tj_cache[key][0] < _TJ_TTL:
@@ -273,16 +307,16 @@ async def _teksty_jednolite(info: dict) -> list[dict]:
     awaria = False
     async with httpx.AsyncClient(follow_redirects=True, timeout=25, headers=_HEADERS) as c:
         idents: list[str] = []
-        zmieniajace: list[dict] = []
         try:
-            meta = (await c.get(f"{base}/{info['pub']}/{info['year']}/{info['pos']}")).json()
-            for ent in (meta.get("references") or {}).get("Inf. o tekście jednolitym", []):
-                parts = (ent.get("id") or "").split("/")
-                if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-                    idents.append("/".join(parts))
-            zmieniajace = (meta.get("references") or {}).get("Akty zmieniające", [])
-        except Exception:
-            pass
+            meta = await _pobierz_metadane(c, f"{info['pub']}/{info['year']}/{info['pos']}")
+        except AwariaMetadanych as e:
+            logger.warning("api eli: brak metadanych aktu (%s) — odmowa", e)
+            return []
+        for ent in (meta.get("references") or {}).get("Inf. o tekście jednolitym", []):
+            parts = (ent.get("id") or "").split("/")
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                idents.append("/".join(parts))
+        zmieniajace: list[dict] = (meta.get("references") or {}).get("Akty zmieniające", [])
         idents = sorted(set(idents), key=lambda s: (int(s.split("/")[1]), int(s.split("/")[2])),
                         reverse=True)[:4]
         idents.append(f"{info['pub']}/{info['year']}/{info['pos']}")  # fallback: oryginał
@@ -290,8 +324,11 @@ async def _teksty_jednolite(info: dict) -> list[dict]:
             wpis = {"id": ident, "html": False, "html_text": None, "meta": {},
                     "zmieniajace": zmieniajace, "html_awaria": False}
             try:
-                wpis["meta"] = (await c.get(f"{base}/{ident}")).json()
-            except Exception:
+                wpis["meta"] = await _pobierz_metadane(c, ident)
+            except AwariaMetadanych as e:
+                if not out:
+                    logger.warning("api eli: brak metadanych najnowszego t.j. (%s) — odmowa", e)
+                    return []
                 awaria = True
             # HTML istnieje tylko, gdy metadane tak mówią (textHTML); 5xx albo błąd
             # sieci przy takim akcie to awaria API, nie brak HTML
@@ -364,6 +401,9 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     Lista zamiast licznika: model może zacytować i sprawdzić konkretny akt.
     Nowelizacje oczekujące są osobno — nie zmieniają dzisiejszego brzmienia,
     ale zmienią je w podanym dniu (umowy, terminy)."""
+    if not data_tj:     # bez daty t.j. nie ma z czym porównać wykazu; pusta lista nie znaczy „brak nowelizacji”
+        return ("nieustalona — API ELI nie podaje daty tego tekstu jednolitego, więc nie wiadomo, które "
+                "nowelizacje weszły w życie po nim", "nieustalona_brak_daty_tj", "")
     weszle, oczekujace = _nowelizacje_po(zmieniajace, data_tj)
     bez_daty = _nowelizacje_bez_daty(zmieniajace)
     if weszle:
@@ -1614,6 +1654,11 @@ def _wybierz_brzmienie(trafienia: list, dzis: _dt.date) -> tuple[int, bool]:
     return wybor, nieznane
 
 
+def _odmowa_metadane(info: dict, ref: str) -> str:
+    return (f"❌ {ref} {info['name']}: nie udało się pobrać metadanych z api.sejm.gov.pl, więc nie wiadomo, "
+            "który tekst jest aktualny — brzmienia nie podaję. Spróbuj za chwilę.")
+
+
 async def _odpowiedz_tekst_u(info: dict, art: str, ustep: str | None, ref: str) -> str:
     """Akt bez tekstu jednolitego w Dz.U., z tekstem ujednoliconym Kancelarii Sejmu
     w ELI (Konstytucja). Tekst nieurzędowy: kontrola warstwy tekstowej PDF i sprawdzenie,
@@ -1624,7 +1669,10 @@ async def _odpowiedz_tekst_u(info: dict, art: str, ustep: str | None, ref: str) 
     if not pdf_tj.konwerter_dostepny():
         return f"❌ {ref} {info['name']}: konwerter eli2md nie jest zainstalowany po stronie serwera"
     async with httpx.AsyncClient(follow_redirects=True, timeout=30, headers=_HEADERS) as c:
-        meta = (await c.get(f"https://api.sejm.gov.pl/eli/acts/{ident}")).json()
+        try:
+            meta = await _pobierz_metadane(c, ident)
+        except AwariaMetadanych:
+            return _odmowa_metadane(info, ref)
     try:
         od = await pdf_tj.odczyt(ident, meta, plik_u=info["tekst_u"])
     except Exception as e:  # sieć, uszkodzony PDF, błąd konwertera
@@ -1679,7 +1727,7 @@ async def _odpowiedz_pl(info: dict, art: str, ustep: str | None, ref: str) -> st
         return await _odpowiedz_tekst_u(info, art, ustep, ref)
     tj = await _teksty_jednolite(info)
     if not tj:
-        return f"❌ Nie udało się pobrać metadanych {info['name']} z api.sejm.gov.pl"
+        return _odmowa_metadane(info, ref)
     najnowszy = tj[0]
     if najnowszy.get("html_awaria") and najnowszy["meta"].get("textPDF"):
         # Awaria HTML ELI (wszystkie text.html → 500, np. 26.10.2026), a ten sam t.j.
