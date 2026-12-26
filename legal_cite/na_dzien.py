@@ -585,7 +585,8 @@ _BUDZET_S = 75.0
 
 
 def _nowele_z_pol(odpowiedz: str) -> list[tuple[str, str, bool]]:
-    """(id, data ISO, czy_oczekuje) z pól [dla modelu] odpowiedzi trybu domyślnego."""
+    """(id, data ISO, czy_oczekuje) z pól [dla modelu] odpowiedzi trybu domyślnego; nowelizacje bez daty
+    w wykazie ELI na końcu, z pustą datą."""
     m = _RE_POLA_NOWEL.search(odpowiedz)
     if not m:
         return []
@@ -595,7 +596,22 @@ def _nowele_z_pol(odpowiedz: str) -> list[tuple[str, str, bool]]:
             if "@" in x:
                 ident, data = x.split("@", 1)
                 out.append((ident, data, oczek))
-    return out
+    m = re.search(r'; nowelizacje_bez_daty=([^;\s]+)', odpowiedz[m.end():])
+    return out + [(x, "", False) for x in (m.group(1).split(",") if m else [])]
+
+
+def _opis_bez_daty(meta: dict) -> str:
+    """Co ELI mówi o nowelizacji, przy której wykaz nie podaje daty zmian: ogłoszenie, status, adnotacja o wejściu
+    w życie (dosłownie, skrócona). Daty całej nowelizacji nie podajemy jako daty zmian tej ustawy."""
+    czesci = ["wykaz ELI nie podaje daty zmian tej ustawy"]
+    if _data(meta.get("promulgation")):
+        czesci.append(f"ogłoszona {_data_pl(meta['promulgation'])}")
+    if "uchylon" in (meta.get("status") or "").lower():
+        czesci.append("wg ELI akt uchylony")
+    uwaga = " ".join((meta.get("comments") or "").split())
+    if uwaga:
+        czesci.append(f"adnotacja ELI: „{uwaga[:300]}{'…' if len(uwaga) > 300 else ''}”")
+    return "; ".join(czesci)
 
 
 def dolacz_sekcje(odpowiedz: str, sekcja: str, pole: str) -> str:
@@ -634,10 +650,14 @@ async def _segment_nowelizacji(c: httpx.AsyncClient, ident: str, ident_aktu: str
 async def _wiersz_nowelizacji(c: httpx.AsyncClient, ident: str, data: str, oczek: bool, art: str,
                               ident_aktu: str, data_ustawy: str, temat: str) -> tuple[str, str]:
     """(wiersz tekstu, kod pola) dla jednej nowelizacji."""
-    kiedy = (f"{_data_pl(data)} (data jeszcze przyszła)" if oczek else _data_pl(data))
+    if data:
+        termin = ("data zmian tej ustawy wg wykazu ELI: "
+                  + (f"{_data_pl(data)} (data jeszcze przyszła)" if oczek else _data_pl(data)))
+    else:
+        termin = _opis_bez_daty(await _meta(c, ident))
     seg, status, zrodlo = await _segment_nowelizacji(c, ident, ident_aktu, data_ustawy, temat)
     pdf = f"https://api.sejm.gov.pl/eli/acts/{ident}/text.pdf"
-    naglowek = (f"• {_adres(ident)} — data zmian tej ustawy wg wykazu ELI: {kiedy}; terminu wejścia w życie "
+    naglowek = (f"• {_adres(ident)} — {termin}; terminu wejścia w życie "
                 f"przytoczonego przepisu nie ustalono — sprawdź przepis końcowy i wyjątki; źródło: {zrodlo}; pełny tekst: {pdf}")
     if seg is None:
         powod = ("nie udało się pobrać tekstu nowelizacji" if status == "brak_dokumentu"
@@ -668,9 +688,12 @@ async def dopisz_przepisy_zmieniajace(info: dict, art: str, odpowiedz: str) -> s
     nowele = _nowele_z_pol(odpowiedz)
     if not nowele or "[dla modelu]" not in odpowiedz or not re.match(r'\d+', art or ""):
         return odpowiedz
-    if len(nowele) > _MAKS_NOWEL:
+    dopisek = " i nowelizacji bez daty w wykazie ELI" if any(not d for _, d, _ in nowele) else ""
+    # limit liczy tylko nowelizacje z datą: wpis bez daty nie może odebrać odpowiedzi ich wycinków
+    if sum(1 for _, d, _ in nowele if d) > _MAKS_NOWEL:
         return dolacz_sekcje(
-            odpowiedz, f"\n\nPrzepisy zmieniające: po tym tekście jednolitym jest {len(nowele)} nowelizacji — nie "
+            odpowiedz, f"\n\nPrzepisy zmieniające: po tym tekście jednolitym jest {len(nowele)} nowelizacji"
+            f"{' (razem z nowelizacjami bez daty w wykazie ELI)' if dopisek else ''} — nie "
             "przytaczam ich treści; możesz użyć verify_article z na_dzien (narzędzie spróbuje ustalić brzmienie "
             "i wskaże niepewności).", "przepisy_zmieniajace=pominiete_za_duzo")
     start = time.monotonic()
@@ -706,7 +729,7 @@ async def dopisz_przepisy_zmieniajace(info: dict, art: str, odpowiedz: str) -> s
                                 f"https://api.sejm.gov.pl/eli/acts/{ident}/text.pdf"), f"{ident}:blad"
             wiersze.append(wiersz)
             pola.append(pole)
-    sekcja = (f"\n\nSprawdzenie nowelizacji po tym tekście jednolitym pod kątem art. {art} (wycinki, w których pada "
+    sekcja = (f"\n\nSprawdzenie nowelizacji po tym tekście jednolitym{dopisek} pod kątem art. {art} (wycinki, w których pada "
               "numer artykułu — dosłownie z tekstu nowelizacji; samo wymienienie numeru nie przesądza, że zmieniono "
               "jego treść; wiążący jest tekst w Dz.U.):\n" + "\n".join(wiersze) + "\n" + _UWAGA_KONCOWA)
     return dolacz_sekcje(odpowiedz, sekcja, "przepisy_zmieniajace=" + ",".join(pola))

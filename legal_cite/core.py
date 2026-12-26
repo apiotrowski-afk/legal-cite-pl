@@ -331,6 +331,13 @@ def _nowelizacje_po(zmieniajace: list[dict], data: str,
     return [x for x in po if x[1] <= dzis_iso], [x for x in po if x[1] > dzis_iso]
 
 
+def _nowelizacje_bez_daty(zmieniajace: list[dict]) -> list[str]:
+    """Akty zmieniające, przy których wykaz ELI nie podaje daty (zwykle wejście w życie zależne od zdarzenia,
+    np. decyzji Komisji: Dz.U. 2024 poz. 1688 przy ustawie o cudzoziemcach). Ogłoszenie przed t.j. ich nie
+    wyklucza: w próbie 697 ustaw 17 z 18 takich nowelizacji ogłoszono przed ostatnim t.j. (26.12.2026)."""
+    return sorted({e.get("id") or "?" for e in zmieniajace if not e.get("date")})
+
+
 def _adres_dz_u(ident: str) -> str:
     """„DU/2026/507” → „Dz.U. 2026 poz. 507”."""
     cz = ident.split("/")
@@ -358,6 +365,7 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     Nowelizacje oczekujące są osobno — nie zmieniają dzisiejszego brzmienia,
     ale zmienią je w podanym dniu (umowy, terminy)."""
     weszle, oczekujace = _nowelizacje_po(zmieniajace, data_tj)
+    bez_daty = _nowelizacje_bez_daty(zmieniajace)
     if weszle:
         n = len(weszle)
         czas = ("weszła" if n == 1 else
@@ -366,6 +374,10 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
                  f"{_odmiana_nowelizacji(n)}: {_lista_nowelizacji(weszle)}; "
                  f"sprawdź, czy dotyczy to tego artykułu")
         kod = f"nieustalona_{len(weszle)}_nowelizacji_po_tj"
+    elif bez_daty:
+        tekst = (f"nieustalona — wykaz aktów zmieniających w API ELI nie podaje po dacie tego t.j. ({data_tj}) "
+                 f"żadnej nowelizacji z datą, która już minęła, ale zawiera nowelizacje bez daty")
+        kod = f"nieustalona_{len(bez_daty)}_nowelizacji_bez_daty"
     else:
         tekst = (f"wg wykazu aktów zmieniających w API ELI po dacie tego t.j. "
                  f"({data_tj}) nie weszła w życie żadna nowelizacja")
@@ -373,8 +385,12 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     if oczekujace:
         tekst += (f". Oczekuje (jeszcze nie obowiązuje, data wg wykazu ELI): "
                   f"{_lista_nowelizacji(oczekujace)}")
+    if bez_daty:
+        tekst += (". Bez daty w wykazie ELI (nie wiadomo, czy i kiedy weszły w życie ani czy t.j. je uwzględnia): "
+                  + ", ".join(_adres_dz_u(i) for i in bez_daty))
     pola = ("; nowelizacje_po_tj=" + (",".join(f"{i}@{d}" for i, d in weszle) or "brak")
-            + "; nowelizacje_oczekujace=" + (",".join(f"{i}@{d}" for i, d in oczekujace) or "brak"))
+            + "; nowelizacje_oczekujace=" + (",".join(f"{i}@{d}" for i, d in oczekujace) or "brak")
+            + ("; nowelizacje_bez_daty=" + ",".join(bez_daty) if bez_daty else ""))
     return tekst, kod, pola
 
 
