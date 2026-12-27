@@ -1,6 +1,6 @@
 """Akt zmieniający UE bez daty wejścia w życie w CELLAR — bez sieci, na podmienionych odpowiedziach.
 
-CELLAR nie podaje daty przy 34 z 14 794 relacji zmieniających obowiązujące akty (pomiar 27.12.2026), a narzędzie
+CELLAR nie zawsze podaje datę przy relacji zmieniającej (np. sprostowania 32004R0852R(13), 32016R0791R(01)), a narzędzie
 pomijało takie akty i pisało, że żaden akt zmieniający nie wszedł w życie.
 
     python testy/ue_zmiany_bez_daty.py
@@ -9,7 +9,7 @@ import asyncio, datetime as dt, pathlib, sys, unittest.mock as mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from legal_cite import core
 
-AKT, SKONS = "32030R0001", "02030R0001-20200101"
+AKT, SKONS = "32010R0001", "02010R0001-20200101"
 SPROST, PROJEKT = f"{AKT}R(01)", "52009PC0121"
 TEKST = "Artykuł 1\nTreść artykułu pierwszego.\nArtykuł 2\nTreść artykułu drugiego.\n"
 bledy = 0
@@ -49,8 +49,8 @@ sprawdz("aktualnosc=nieustalona_1_aktow_zmieniajacych_po_wersji" in r and "32020
         "akt późniejszy od wersji i akt bez daty: wymienione oba")
 r = pytaj([("32019R0009", "2019-06-01"), (SPROST, None)])
 sprawdz("aktualnosc=nieustalona_zmiany_bez_daty" in r and "32019R0009" not in r, "akt sprzed wersji i akt bez daty")
-r = pytaj([("32019R0009", "2019-06-01"), ("32019R0009", None)])
-sprawdz("aktualnosc=potwierdzona_wg_cellar" in r, "ten sam akt z datą i bez daty: liczy się data")
+r = pytaj([("32019R0009", "2019-06-01"), ("32019R0009", "0000-00-00")])
+sprawdz("aktualnosc=nieustalona_zmiany_bez_daty" in r, "druga, nieczytelna data tego samego aktu: nieustalona")
 r = pytaj([("32090R0009", "2090-01-01"), (SPROST, None)])
 sprawdz("aktualnosc=nieustalona_zmiany_bez_daty" in r and "od 01.01.2090" in r, "akt przyszły nadal wymieniony")
 print("wszystko OK" if not bledy else f"{bledy} błędów")
