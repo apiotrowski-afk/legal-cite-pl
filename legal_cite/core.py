@@ -2592,6 +2592,10 @@ async def _odpowiedz_eu(info: dict, art: str, ustep: str | None, ref: str,
     zm = wersja["zmieniajace"]
     po = [c for c, d in zm if d and d <= dzis and (not skons or d > wersja["data"])]
     przyszle = [f"{c} (od {d:%d.%m.%Y})" for c, d in zm if d and d > dzis]
+    # CELLAR nie zna daty części aktów zmieniających (sprostowania, komunikaty, stare rozporządzenia i decyzje):
+    # nie wiemy, czy ten tekst je uwzględnia. Projekt Komisji (5…PC…) niczego jeszcze nie zmienił.
+    datowane = {c for c, d in zm if d}
+    zm_bez_daty = [c for c, d in zm if not d and c not in datowane and not re.match(r'5\d{4}PC', c)]
     if wersja["blad"]:
         aktualnosc = ("nieustalona — CELLAR nie odpowiedział na pytanie o wersje "
                       "skonsolidowane i akty zmieniające; to tekst pierwotny, mógł zostać zmieniony")
@@ -2600,6 +2604,12 @@ async def _odpowiedz_eu(info: dict, art: str, ustep: str | None, ref: str,
         aktualnosc = (f"nieustalona — {'po dacie tej wersji ' if skons else ''}weszły w życie "
                       f"akty zmieniające: {', '.join(po)}; sprawdź, czy dotyczą tego artykułu")
         akt_kod = f"nieustalona_{len(po)}_aktow_zmieniajacych_po_wersji"
+        if zm_bez_daty:
+            aktualnosc += f". Akty zmieniające bez daty wejścia w życie w CELLAR: {', '.join(zm_bez_daty)}"
+    elif zm_bez_daty:
+        aktualnosc = (f"nieustalona — CELLAR nie podaje daty wejścia w życie aktów zmieniających: "
+                      f"{', '.join(zm_bez_daty)}; sprawdź, czy ten tekst je uwzględnia i czy dotyczą tego artykułu")
+        akt_kod = "nieustalona_zmiany_bez_daty"
     else:
         aktualnosc = ("wg CELLAR " + (f"po dacie tej wersji ({wersja['data']:%d.%m.%Y}) "
                                       if skons else "")
