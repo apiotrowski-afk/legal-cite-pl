@@ -1051,7 +1051,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         if stan == "brak":
             tresc = f"W tym tekście nie ma {ref}" + (
                 f" — w dniu {dzien:%d.%m.%Y} artykuł nie istniał." if pewne else ".")
-            if stan_n != "ok":      # w kolejnym tekście też go nie ma: może to indeks górny bez nawiasu (3851)
+            if stan_n != "ok":      # kolejny tekst nie potwierdził artykułu: możliwy zgubiony indeks górny (3851)
                 tresc += core._wskazowka_indeksu(art)
         elif stan == "nie_obowiazuje":
             tresc = (f"Tekst drukuje {ref} z wyprzedzeniem"

@@ -47,11 +47,11 @@ sprawdz("„w terminie zdnia” zastępuje" in w("5") and "w art.48" in w("5"), 
 # formy z przeglądu wszystkich t.j. ze słownika (27.12.2026); słowa, które tylko wyglądają na sklejkę, zostają
 HTML2 = (art("6", "Wcelu zajęcia. Wzwiązku z wypowiedzeniem, wokresie urlopu, art. 36 § 1 iart. 52, § 2 iw art. 264.",
              "Ustawa wchodzi wżycie z dniem ogłoszenia, a sąd okręgowyjest właściwy.")
-         + art("7", "Świadek winnej sprawie, w wjazdach i w celu; to niema znaczenia, wart. Dwa."))
+         + art("7", "Świadek winnej sprawie, w wjazdach i w celu; to niema znaczenia, wart. Dwa. Nie usuwa się iw rosnących."))
 w2 = lambda a: core.extract_pl_article_html("test-sklejki-2", HTML2, a, None)  # noqa: E731
 sprawdz(all(x in w2("6") for x in ("W celu zajęcia", "W związku z", "w okresie", "i art. 52", "i w art. 264", "w życie z", "okręgowy jest")),
         "sklejki z przeglądu wszystkich t.j.")
-sprawdz(all(x in w2("7") for x in ("winnej", "wjazdach", "niema", "wart. Dwa")) and "⚠" not in w2("7"),
+sprawdz(all(x in w2("7") for x in ("winnej", "wjazdach", "niema", "wart. Dwa", "się iw rosnących")) and "⚠" not in w2("7"),
         "formy, które bywają słowami, bez zmian")
 
 # --- różnice pisowni

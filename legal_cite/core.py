@@ -133,10 +133,10 @@ _zlepki: dict[tuple[str, str], str] = {}
 # Wyrazy sklejone w samym HTML z ELI (w jednym węźle tekstu), rozdzielone w PDF albo w innym t.j. tej samej
 # ustawy. Lista zamknięta form, które nie są słowami. Przegląd 27.12.2026: wszystkie 273 teksty HTML ustaw ze
 # słownika, bo pytanie na dzień sięga też do starszych t.j. (#17). Form, które bywają słowami („winnej”,
-# „wjazdach”, „niema”), nie ruszamy.
+# „wjazdach”, „niema”), nie ruszamy; „iw” (od „iwa”) tylko przed „art.”.
 _SKLEJKI_HTML_RE = re.compile(
     r"(?<!\w)(?:(?:([Ww])(razie|zakresie|przypadku|toku|sprawie|sprawach|celu|związku|okresie|postępowaniu"
-    r"|warunkach|wypadku|terminie|następnym|rolnictwie|tym|życie(?! się))|(z)(dnia)|(o)(którym)|(i)(w|pkt|zakończono)"
+    r"|warunkach|wypadku|terminie|następnym|rolnictwie|tym|życie(?! się))|(z)(dnia)|(o)(którym)|(i)(pkt|zakończono|w(?=\s+art\.))"
     r"|(rejonowy)(miejsca|dla)|(okręgowy)(jest)|(konsumentów)(wezwie|jest)|(dotyczącym)(europejskiego)"
     r"|(dokonuje)(nie))(?!\w)|([wi])(art\.)(?=\s*\d))")
 # (klucz aktu, treść artykułu po poprawce) → treść sprzed poprawki
