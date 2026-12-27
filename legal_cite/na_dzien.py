@@ -968,7 +968,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         try:
             meta, teksty = await _teksty(c, info)
         except (httpx.HTTPError, ValueError) as e:
-            return f"❌ Nie udało się pobrać metadanych {nazwa} z api.sejm.gov.pl ({e})"
+            powod = e if isinstance(e, core.AwariaMetadanych) else type(e).__name__
+            return f"❌ Nie udało się pobrać metadanych {nazwa} z api.sejm.gov.pl ({powod})"
         wejscie = _data(meta.get("entryIntoForce"))
         if wejscie and dzien < wejscie:
             return (f"❌ {nazwa} weszła w życie {wejscie:%d.%m.%Y}; w dniu {dzien:%d.%m.%Y} "

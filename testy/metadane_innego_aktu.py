@@ -116,6 +116,9 @@ for dzien, gdzie in ((None, "tytuł rozporządzenia"), ("2024-06-01", "tytuł ro
 czysc()
 sprawdz("nie ma pozycji" in pytaj("art. 5 Dz.U. 2024 poz. 99999"), "nieistniejąca pozycja: dotychczasowy komunikat")
 sprawdz(DOBRA in pytaj("art. 5 Dz.U. 1964 poz. 093"), "pozycja z zerem na początku")
+for dzien in (None, "2024-06-01"):
+    r = pytaj("art. 5 Dz.U. 1964 poz. " + "9" * 5000, dzien)
+    sprawdz(r.startswith("❌"), f"numer pozycji z 5000 cyfr ({dzien or 'dziś'}): odmowa, nie wyjątek ({r[:60]!r})")
 sprawdz(DOBRA in pytaj("art. 5 KC", "2024-06-01"), "poprawne metadane: brzmienie")
 ile = len(pytania)
 pytaj("art. 5 KC", "2024-06-01")

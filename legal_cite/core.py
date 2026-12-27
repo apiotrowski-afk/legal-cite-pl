@@ -262,8 +262,8 @@ _TJ_TTL = 6 * 3600
 
 
 class AwariaMetadanych(ValueError):
-    """ELI nie oddało metadanych aktu (sieć, 5xx, treść, która nie opisuje aktu). http — kod ostatniej
-    odpowiedzi z błędem HTTP."""
+    """ELI nie oddało metadanych aktu (sieć, 5xx, treść, która nie opisuje aktu). http — kod błędu
+    HTTP ostatniej próby; None, gdy skończyła się inaczej."""
     http: int | None = None
 
 
@@ -2054,7 +2054,7 @@ async def _akt_z_adresu(tekst: str) -> dict | str | None:
         rok, poz = m.group("rok"), m.group("poz")
     else:
         pub, rok, poz = m.group("pub2").upper(), m.group("rok2"), m.group("poz2")
-    ident = klucz = f"{pub}/{rok}/{int(poz)}"   # „poz. 093” to pozycja 93
+    ident = klucz = f"{pub}/{rok}/{poz.lstrip('0') or '0'}"   # „poz. 093” to pozycja 93
     if klucz in _akty_z_adresu and time.time() - _akty_z_adresu[klucz][0] < _KATALOG_TTL:
         return _akty_z_adresu[klucz][1]
     async with httpx.AsyncClient(follow_redirects=True, timeout=25, headers=_HEADERS) as c:
