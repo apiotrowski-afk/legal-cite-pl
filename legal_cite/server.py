@@ -32,7 +32,8 @@ async def verify_article(citation: str, na_dzien: str | None = None) -> str:
     artykuł, nie cały akt, z NAJNOWSZEGO tekstu jednolitego.
     Anti-halucynacja: weryfikacja cytatu wprost ze źródła.
     Wynik mówi, czym jest: 📜 tekst urzędowy (HTML) albo 📄 NIEURZĘDOWY
-    odczyt z urzędowego PDF (gdy API ELI daje najnowszy t.j. tylko w PDF),
+    odczyt z urzędowego PDF (gdy API ELI daje najnowszy t.j. tylko w PDF)
+    albo słowa z HTML z pisownią „nie” z tego PDF („niedłużej”),
     po kontroli drugim czytnikiem i starszym t.j.; osobno ocena aktualności
     (nowelizacje po dacie t.j.). Linia „[dla modelu]” podaje te oceny jako
     pola — nie nazywaj odczytu PDF tekstem urzędowym. Przy wątpliwości

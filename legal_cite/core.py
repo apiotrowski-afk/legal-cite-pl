@@ -1902,20 +1902,27 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         return _odmowa_pdf(info, ref, ident, adres, url_pdf,
                            f"kontrola warstwy tekstowej PDF {kontrola_pdf}", starszy_id)
 
-    pisownia: list[tuple[str, str]] = []
+    pisownia: list[tuple[str, str]] = []        # różnice odstępów, które zostają w podanym tekście
+    przeniesiona: list[tuple[str, str]] = []    # „nie” złączone za najnowszym drukiem
     uwaga_odstepu = ""
     if rel == "identyczny":
         # Dwa niezależne źródła dają te same słowa: podajemy tekst urzędowy
-        # (HTML), a najnowszy t.j. potwierdza, że artykuł się nie zmienił.
+        # (HTML), a najnowszy t.j. potwierdza, że artykuł się nie zmienił. Pisownia „nie”
+        # idzie za najnowszym drukiem — wtedy to już nie jest dosłowny tekst z HTML (#17).
         tekst = next(h for h in html_teksty
                      if pdf_tj.klucz_porownania(h) == pdf_tj.klucz_porownania(jedn.tekst))
         uwaga_odstepu = _uwaga_sklejki(_klucz_pl(info), tekst, ustep)
-        pisownia = _pisownia_w_pdf(tekst, jedn, ustep)
-        zrodlo = "urzedowy_html"
-        wiernosc = "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj"
-        naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}; "
-                    + ("treść zgodna, różnice w rozdzieleniu wyrazów" if pisownia
-                       else "brzmienie identyczne")
+        roznice = _pisownia_w_pdf(tekst, jedn, ustep)
+        if roznice:
+            tekst = pdf_tj.lacz_nie_jak_w_druku(tekst, jedn.czysty(), od.raw_tok)
+            pisownia = _pisownia_w_pdf(tekst, jedn, ustep)
+            przeniesiona = [p for p in roznice if p not in pisownia]
+        zrodlo = "urzedowy_html_z_pisownia_nie_z_pdf" if przeniesiona else "urzedowy_html"
+        wiernosc = ("potwierdzona_te_same_slowa_w_najnowszym_tj" if roznice
+                    else "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj")
+        naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}"
+                    + (", pisownia „nie” wg najnowszego t.j.; " if przeniesiona else "; ")
+                    + ("te same słowa" if roznice else "brzmienie identyczne")
                     + f" w najnowszym t.j. {adres} z {od.data_tj}, "
                     f"dostępnym tylko w PDF — odczyt {od.konwerter}, kontrola pdftotext: "
                     f"{kontrola_pdf})")
@@ -1964,8 +1971,11 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     aktualnosc, akt_kod, pola_nowel = _aktualnosc_pl(zmieniajace, od.data_tj)
 
     uwagi = "".join("\n\n" + u for u in jedn.uwagi)
-    if zrodlo == "urzedowy_html":
+    z_html = rel == "identyczny"
+    if z_html:
         uwagi = uwaga_odstepu + uwagi
+        if przeniesiona:
+            uwagi = pdf_tj.uwaga_przeniesienia(przeniesiona, f"{adres}, odczyt PDF", starszy_id) + uwagi
         if pisownia:
             uwagi = pdf_tj.uwaga_pisowni(pisownia, f"w najnowszym t.j. ({adres}, odczyt PDF)") + uwagi
     if len(trafienia) > 1:
@@ -1981,12 +1991,15 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     znacznik = "📜" if zrodlo == "urzedowy_html" else "📄"
     cytuj = (f"tekst urzędowy, t.j. {starszy_id}, potwierdzony w {adres}"
              if zrodlo == "urzedowy_html" else
+             f"{adres}, słowa wg urzędowego HTML t.j. {starszy_id}, pisownia wg nieurzędowego odczytu PDF"
+             if z_html else
              f"nieurzędowy odczyt {adres} (PDF), nie tekst urzędowy")
     return (f"{znacznik} **{info['name']}**, {ref}\n{naglowek}\n"
             f"Aktualność: {aktualnosc}\n\n{tekst}{uwagi}\n\n"
             f"[dla modelu] zrodlo={zrodlo}; wiernosc={wiernosc}; aktualnosc={akt_kod}"
             f"{pola_nowel}; "
-            + ("pisownia=inna_w_najnowszym_tj; " if pisownia else "")
+            + ("pisownia=inna_w_najnowszym_tj; " if pisownia else
+               "pisownia=z_najnowszego_tj; " if przeniesiona else "")
             + f"cytuj_jako=„{cytuj}”; nie_nazywaj_tekstem_urzedowym="
             f"{'nie_dotyczy' if zrodlo == 'urzedowy_html' else 'tak'}")
 

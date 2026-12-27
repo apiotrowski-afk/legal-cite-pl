@@ -1270,10 +1270,42 @@ def roznice_pisowni(a: str, b: str) -> list[tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
+def _litery(s: str) -> list[tuple[str, int]]:
+    """Litery tekstu (NFKC, małe) z pozycją w oryginale."""
+    return [(z, i) for i, ch in enumerate(s) for z in unicodedata.normalize("NFKC", ch).lower() if z.isalpha()]
+
+
+def lacz_nie_jak_w_druku(html: str, druk: str, raw_tok: list[str]) -> str:
+    """Tekst z HTML, w którym „nie” jest złączone z następnym wyrazem tam, gdzie łączy je odczyt PDF („nie
+    dłużej” → „niedłużej”, #17). Tylko ten rodzaj różnicy i tylko formy, które ma też pdftotext: we wszystkich
+    216 różnicach w 16 ustawach ze słownika chodziło o „nie”, a inny zgubiony odstęp to raczej błąd odczytu.
+    Gdy ciągi liter nie są równe, tekst zostaje bez zmian."""
+    a, b = _litery(html), _litery(druk)
+    if [x for x, _ in a] != [x for x, _ in b]:
+        return html
+    slowa, usun = set(raw_tok), []
+    for m in re.finditer(r"(?<![^\W_])[Nn]ie(\s+)([^\W\d_]+)(?![^\W_])", html):
+        k = bisect.bisect_left(a, m.start(2), key=lambda x: x[1])   # pierwsza litera wyrazu po „nie”
+        n = len(m.group(2))
+        calosc = druk[b[k - 3][1]:b[k + n - 1][1] + 1]
+        if calosc.lower() == "nie" + m.group(2).lower() and calosc.lower() in slowa:
+            usun.append(m.span(1))
+    for od, do in reversed(usun):
+        html = html[:od] + html[do:]
+    return html
+
+
 def uwaga_pisowni(pary: list[tuple[str, str]], gdzie: str) -> str:
     opis = "; ".join(f"„{tam}” zamiast „{tu}”" for tu, tam in pary[:10])
     wiecej = f" i {len(pary) - 10} innych" if len(pary) > 10 else ""
     return f"\n\n⚠ Pisownia łączna i rozdzielna: {gdzie} artykuł ma zapis {opis}{wiecej}."
+
+
+def uwaga_przeniesienia(pary: list[tuple[str, str]], najnowszy: str, starszy: str) -> str:
+    opis = "; ".join(f"„{tam}” (HTML: „{tu}”)" for tu, tam in pary[:10])
+    wiecej = f" i {len(pary) - 10} innych" if len(pary) > 10 else ""
+    return (f"\n\n⚠ Pisownia „nie” jak w najnowszym t.j. ({najnowszy}), inna niż w HTML t.j. {starszy}: "
+            f"{opis}{wiecej}.")
 
 
 # wyrażenie liczbowe z tym, co zmienia jego wartość: znak, separator dziesiętny, ułamek, %/‰

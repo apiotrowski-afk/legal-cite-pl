@@ -68,5 +68,19 @@ nast = {"id": "DU/2099/1", "meta": {"displayAddress": "Dz.U. 2099 poz. 1"}, "pie
 sprawdz(na_dzien._taki_sam(a, b) and "„niepóźniej” zamiast „nie później”" in na_dzien._pisownia_w_kolejnym(a, b, nast),
         "na dzień: te same słowa, uwaga o pisowni")
 sprawdz(na_dzien._pisownia_w_kolejnym(a, a, nast) == "", "na dzień: bez różnic bez uwagi")
+# --- „nie” złączone za najnowszym drukiem
+l = lambda a, b, raw="niepóźniej niewięcej": pdf_tj.lacz_nie_jak_w_druku(a, b, raw.split())  # noqa: E731
+sprawdz(l("Art. 5. Nie  później niż 3 dni, nie więcej.", "Art. 5. Niepóźniej niż 3 dni, niewięcej.")
+        == "Art. 5. Niepóźniej niż 3 dni, niewięcej.", "„nie” łączone jak w druku, wielka litera i liczby bez zmian")
+sprawdz(l("nie później, a nie później", "niepóźniej, a nie później") == "niepóźniej, a nie później",
+        "obie pisownie w jednym artykule: każde miejsce osobno")
+sprawdz(l("nie później", "niepóźniej", "nie później") == "nie później", "formy bez potwierdzenia w pdftotext nie przenosimy")
+sprawdz(l("w razie sporu", "wrazie sporu", "wrazie") == "w razie sporu", "inny zgubiony odstęp zostaje jak w HTML")
+sprawdz(l("nie później", "nie wcześniej") == "nie później" and l("niepóźniej", "nie później") == "niepóźniej",
+        "inne słowa albo rozdzielenie w druku: bez zmian")
+sprawdz(l("art. 6¹ nie później", "art. 6[1] niepóźniej") == "art. 6¹ niepóźniej", "indeks górny nie przesuwa pozycji")
+sprawdz(l("poczynanie później", "poczynanie później") == "poczynanie później", "„nie” na końcu wyrazu to nie partykuła")
+
+
 print("\nBŁĘDÓW:", bledy)
 sys.exit(bool(bledy))
