@@ -11,11 +11,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from legal_cite import core
 
 AKT, TJ, STARSZY = "DU/1964/93", "DU/2024/1061", "DU/2023/1610"
-psuj: dict[str, list] = {}      # adres → kolejne awarie: "timeout" | "503" | "404" | "zla_tresc" | "tytul_bledu" | "obcy_eli" | "zle_relacje"
+psuj: dict[str, list] = {}      # adres → kolejne awarie: "timeout" | "503" | "404" | "zla_tresc" | "tytul_bledu" | "obcy_eli" | "zle_relacje" | "puste_relacje"
 TRESCI = {"zla_tresc": lambda i: {"error": "awaria"},
           "tytul_bledu": lambda i: {"title": "Service Unavailable", "status": 503},
           "obcy_eli": lambda i: {"ELI": "DU/2000/1", "announcementDate": "2000-01-01"},
-          "zle_relacje": lambda i: {"ELI": i, "references": ["awaria"]}}
+          "zle_relacje": lambda i: {"ELI": i, "references": ["awaria"]},
+          "puste_relacje": lambda i: {"ELI": i, "references": []}}
 bez_daty_tj = False
 bledy = 0
 
@@ -109,6 +110,9 @@ async def main():
         core.asyncio.sleep = spij
     t, kod, _ = core._aktualnosc_pl([], "")
     sprawdz(kod == "nieustalona_brak_daty_tj" and t.startswith("nieustalona"), "brak daty t.j.: aktualność nieustalona")
+    for zla in ("2025-13-01", "0000-00-00", "wkrótce", None):
+        kod = core._aktualnosc_pl([{"id": "DU/2025/1", "date": "2025-02-01"}], zla)[1]
+        sprawdz(kod == "nieustalona_brak_daty_tj", f"nieczytelna data t.j. ({zla}): aktualność nieustalona")
     p = core._aktualnosc_pl([{"id": "DU/2024/1688"}], "")[2]
     sprawdz("nowelizacje_bez_daty=DU/2024/1688" in p and "nowelizacje_po_tj=brak" not in p,
             "brak daty t.j.: znana nowelizacja bez daty zostaje w polach")

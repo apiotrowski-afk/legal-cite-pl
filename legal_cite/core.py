@@ -278,7 +278,7 @@ async def _pobierz_metadane(c: httpx.AsyncClient, ident: str) -> dict:
         except (httpx.HTTPError, ValueError) as e:
             powod = type(e).__name__
             continue
-        if isinstance(meta, dict) and meta.get("ELI") == ident and isinstance(meta.get("references") or {}, dict):
+        if isinstance(meta, dict) and meta.get("ELI") == ident and isinstance(meta.get("references", {}), dict):
             return meta
         powod = "nierozpoznana odpowiedź"
     raise AwariaMetadanych(f"{ident}: {powod}")
@@ -414,7 +414,7 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
         opis_bez_daty = (". Bez daty w wykazie ELI (nie wiadomo, czy i kiedy weszły w życie ani czy t.j. je "
                          "uwzględnia): " + ", ".join(_adres_dz_u(i) for i in bez_daty))
         pole_bez_daty = "; nowelizacje_bez_daty=" + ",".join(bez_daty)
-    if not data_tj:     # bez daty t.j. nie ma z czym porównać wykazu; pusta lista nie znaczy „brak nowelizacji”
+    if not _data_iso(data_tj):     # bez daty t.j. nie ma z czym porównać wykazu; pusta lista nie znaczy „brak nowelizacji”
         return ("nieustalona — API ELI nie podaje daty tego tekstu jednolitego, więc nie wiadomo, które "
                 "nowelizacje weszły w życie po nim" + opis_bez_daty, "nieustalona_brak_daty_tj",
                 "; nowelizacje_po_tj=nieustalone; nowelizacje_oczekujace=nieustalone" + pole_bez_daty)
