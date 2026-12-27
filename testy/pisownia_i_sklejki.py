@@ -83,6 +83,8 @@ sprawdz(l("poczynanie później", "poczynanie później") == "poczynanie późni
 
 
 sprawdz(l("Nie później. „NIE PÓŹNIEJ”.", "Niepóźniej. „NIEPÓŹNIEJ”.") == "Niepóźniej. „NIEPÓŹNIEJ”.", "wersaliki też")
+sprawdz(l("Nie więcej niż 2; nie ½.", "Niewięcej niż 2; nie ½.") == "Niewięcej niż 2; nie ½."
+        and l("Nie później².", "Niepóźniej².") == "Nie później².", "znaki spoza liter („½”, „²”) nie przerywają odpowiedzi")
 t, zm = pdf_tj.lacz_nie_jak_w_druku("Nie później niż 3 dni; nie później niż 5 dni.",
                                     "Niepóźniejniż 3 dni; niepóźniej niż 5 dni.", ["niepóźniej"])
 sprawdz(t == "Nie później niż 3 dni; niepóźniej niż 5 dni." and zm == [("nie później", "niepóźniej")],
@@ -115,14 +117,14 @@ for u in (None, "1"):
     o = odpowiedz(H, D, u)
     sprawdz(o.startswith("📄") and "wynosi niepóźniej niż 7" in o and "„niepóźniej” (HTML: „nie później”)" in o
             and "zrodlo=urzedowy_html_z_pisownia_nie_z_pdf" in o and "pisownia=z_najnowszego_tj" in o
-            and "zgodna_poza_odstepami" in o and "nie_nazywaj_tekstem_urzedowym=tak" in o
+            and "bez_odstepow_i_interpunkcji" in o and "nie_nazywaj_tekstem_urzedowym=tak" in o
             and "DU/2099/2/text.pdf" in o and "abab" in o, f"odpowiedź z przeniesioną pisownią (ustęp {u})")
 o = odpowiedz(H, D, "2")
 sprawdz(o.startswith("📜") and "⚠" not in o and "zrodlo=urzedowy_html;" in o and "identycznym_brzmieniem" in o,
         "ustęp bez różnicy: tekst urzędowy bez uwagi")
 o = odpowiedz(H, D.replace("wynosi niepóźniej", "wynosiniepóźniej"))
 sprawdz(o.startswith("📜") and "nie później niż" in o and "zrodlo=urzedowy_html;" in o
-        and "pisownia=inna_w_najnowszym_tj" in o and "zgodna_poza_odstepami" in o, "inna różnica odstępów: tekst z HTML i uwaga")
+        and "pisownia=inna_w_najnowszym_tj" in o and "bez_odstepow_i_interpunkcji" in o, "inna różnica odstępów: tekst z HTML i uwaga")
 
 print("\nBŁĘDÓW:", bledy)
 sys.exit(bool(bledy))

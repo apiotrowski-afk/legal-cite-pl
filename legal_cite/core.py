@@ -1921,11 +1921,11 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                 przeniesiona = pdf_tj.lacz_nie_jak_w_druku(przed, po, od.raw_tok)[1] if przed and po else []
             pisownia = _pisownia_w_pdf(tekst, jedn, ustep)
         zrodlo = "urzedowy_html_z_pisownia_nie_z_pdf" if przeniesiona else "urzedowy_html"
-        wiernosc = ("potwierdzona_zgodna_poza_odstepami_w_najnowszym_tj" if roznice
+        wiernosc = ("potwierdzona_bez_odstepow_i_interpunkcji_w_najnowszym_tj" if roznice
                     else "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj")
         naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}"
                     + (", pisownia „nie” wg najnowszego t.j.; " if przeniesiona else "; ")
-                    + ("treść zgodna poza odstępami" if roznice else "brzmienie identyczne")
+                    + ("treść zgodna (porównanie bez odstępów, interpunkcji i wielkości liter)" if roznice else "brzmienie identyczne")
                     + f" w najnowszym t.j. {adres} z {od.data_tj}, "
                     f"dostępnym tylko w PDF — odczyt {od.konwerter}, kontrola pdftotext: "
                     f"{kontrola_pdf})"

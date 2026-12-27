@@ -1286,6 +1286,8 @@ def lacz_nie_jak_w_druku(html: str, druk: str, raw_tok: list[str]) -> tuple[str,
         return html, []
     slowa, zmiany = set(raw_tok), []
     for m in re.finditer(r"(?<![^\W_])(nie)\s+([^\W\d_]+)(?![^\W_])", html, re.I):
+        if not m.group(2).isalpha():    # „½” i „²” pasują do wzorca, a w mapie liter ich nie ma
+            continue
         k = bisect.bisect_left(a, m.start(2), key=lambda x: x[1])   # pierwsza litera wyrazu po „nie”
         od, do = b[k - 3][1], b[k + len(m.group(2)) - 1][1] + 1
         nowy = m.group(1) + m.group(2)
