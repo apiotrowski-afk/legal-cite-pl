@@ -1051,6 +1051,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         if stan == "brak":
             tresc = f"W tym tekście nie ma {ref}" + (
                 f" — w dniu {dzien:%d.%m.%Y} artykuł nie istniał." if pewne else ".")
+            if stan_n != "ok":      # w kolejnym tekście też go nie ma: może to indeks górny bez nawiasu (3851)
+                tresc += core._wskazowka_indeksu(art)
         elif stan == "nie_obowiazuje":
             tresc = (f"Tekst drukuje {ref} z wyprzedzeniem"
                      + (f" (wchodzi w życie {tekst})" if tekst else "")
@@ -1074,7 +1076,9 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                    f"{zapowiedziane_uchylenie['data']:%d.%m.%Y}." if zapowiedziane_uchylenie else "")
                 + f"\n\n[dla modelu] na_dzien={dzien.isoformat()}; ustalenie={kod}; "
                 + (f"uchylenie_od={zapowiedziane_uchylenie['data'].isoformat()}; " if zapowiedziane_uchylenie else "")
-                + (f"cytuj_jako=„{ref} {nazwa} w brzmieniu sprzed uchylenia, {_zrodlo(wpis)}” "
+                # bez brzmienia nie ma czego cytować: gotowy cytat przy art. 9999 k.c. wyglądał jak potwierdzenie
+                + (f"nie_cytuj=tak (ten tekst nie daje brzmienia {ref} na ten dzień)" if stan != "ok" else
+                   f"cytuj_jako=„{ref} {nazwa} w brzmieniu sprzed uchylenia, {_zrodlo(wpis)}” "
                    f"(w dniu {dzien:%d.%m.%Y} artykuł nie obowiązuje)"
                    if kod == "ustalone_uchylony" else
                    f"cytuj_jako=„{ref} {nazwa} w brzmieniu na dzień {dzien:%d.%m.%Y}, {_zrodlo(wpis)}”"

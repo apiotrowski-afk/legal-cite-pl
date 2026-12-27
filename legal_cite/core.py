@@ -130,12 +130,15 @@ _jedn_dzien: dict[str, _dt.date] = {}   # klucz aktu → dzień, na który wybra
 _odn_cache: dict[str, dict] = {}
 # (klucz aktu, numer po naprawie) → numer, jaki wydrukowało źródło
 _zlepki: dict[tuple[str, str], str] = {}
-# Wyrazy sklejone w samym HTML z ELI (w jednym węźle tekstu), rozdzielone w PDF tego samego t.j.
-# Lista zamknięta form, które nie są słowami: z porównania HTML z PDF ustaw ze słownika
-# (25.12.2026, #17) — 11 miejsc w 7 ustawach, np. art. 65¹ u.r.p., 447 k.p.c., 279 k.p.k., 138o O.p.
+# Wyrazy sklejone w samym HTML z ELI (w jednym węźle tekstu), rozdzielone w PDF albo w innym t.j. tej samej
+# ustawy. Lista zamknięta form, które nie są słowami. Przegląd 27.12.2026: wszystkie 273 teksty HTML ustaw ze
+# słownika, bo pytanie na dzień sięga też do starszych t.j. (#17). Form, które bywają słowami („winnej”,
+# „wjazdach”, „niema”), nie ruszamy.
 _SKLEJKI_HTML_RE = re.compile(
-    r"(?<!\w)(?:(?:([Ww])(razie|zakresie|przypadku|toku|sprawie)|(z)(dnia)|(rejonowy)(miejsca))(?!\w)"
-    r"|(w)(art\.)(?=\s*\d))")
+    r"(?<!\w)(?:(?:([Ww])(razie|zakresie|przypadku|toku|sprawie|sprawach|celu|związku|okresie|postępowaniu"
+    r"|warunkach|wypadku|terminie|następnym|rolnictwie|tym|życie(?! się))|(z)(dnia)|(o)(którym)|(i)(w|pkt|zakończono)"
+    r"|(rejonowy)(miejsca|dla)|(okręgowy)(jest)|(konsumentów)(wezwie|jest)|(dotyczącym)(europejskiego)"
+    r"|(dokonuje)(nie))(?!\w)|([wi])(art\.)(?=\s*\d))")
 # (klucz aktu, treść artykułu po poprawce) → treść sprzed poprawki
 _przed_poprawka: dict[tuple[str, str], str] = {}
 
