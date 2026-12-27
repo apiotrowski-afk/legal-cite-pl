@@ -126,6 +126,7 @@ _cache: dict[str, str] = {}
 # po tekście, więc wycinanie artykułu idzie najpierw po nich
 _html_cache: dict[str, str] = {}
 _jedn_cache: dict[str, list] = {}
+_jedn_dzien: dict[str, _dt.date] = {}   # klucz aktu → dzień, na który wybrano brzmienia w _jedn_cache
 _odn_cache: dict[str, dict] = {}
 # (klucz aktu, numer po naprawie) → numer, jaki wydrukowało źródło
 _zlepki: dict[tuple[str, str], str] = {}
@@ -444,23 +445,36 @@ def _aktualnosc_pl(zmieniajace: list[dict], data_tj: str) -> tuple[str, str, str
     return tekst, kod, pola
 
 
-async def _fetch_pl(info: dict) -> str | None:
+def _zapomnij_jednostki(key: str) -> None:
+    """Usuwa artykuły aktu i wszystko, co zapisano przy ich wyborze (uwagi, daty, numery, poprawki)."""
+    _jedn_cache.pop(key, None)
+    _jedn_dzien.pop(key, None)
+    for slownik in (_uwagi_jedn, _przyszle_jedn, _zlepki, _przed_poprawka):
+        for k in [k for k in slownik if k[0] == key]:
+            del slownik[k]
+
+
+async def _fetch_pl(info: dict, tj: list[dict] | None = None) -> str | None:
     """Pobiera tekst aktu z najnowszego tekstu jednolitego, który API daje w
     HTML (nie pierwotny z dnia ogłoszenia: `/text.html` pod pozycją oryginału
     zwraca brzmienie z 1964 r.). Gdy najnowszy t.j. jest tylko w PDF, ten
-    HTML jest starszy — o tym decyduje verify_article, nie ta funkcja."""
+    HTML jest starszy — o tym decyduje verify_article, nie ta funkcja.
+
+    O ważności decyduje lista t.j. (_TJ_TTL): tekst i wykaz aktów zmieniających idą zawsze z niej,
+    a w pamięci zostaje tylko wynik przetwarzania tego samego HTML. tj — lista już pobrana przez
+    wywołującego, żeby cała odpowiedź opierała się na jednej."""
     key = _klucz_pl(info)
-    if key in _cache:
-        return _cache[key]
-    for wpis in await _teksty_jednolite(info):
+    for wpis in await _teksty_jednolite(info) if tj is None else tj:
         if not wpis["html"]:
             continue
-        text = _strip_html(wpis["html_text"])
-        _cache[key] = text
-        _html_cache[key] = wpis["html_text"]
+        if key not in _cache or _html_cache.get(key) != wpis["html_text"]:
+            _zapomnij_jednostki(key)
+            _odn_cache.pop(key, None)
+            _cache[key] = _strip_html(wpis["html_text"])
+            _html_cache[key] = wpis["html_text"]
         data = wpis["meta"].get("announcementDate") or ""
         _zrodlo[key] = (wpis["id"], data, wpis["zmieniajace"])
-        return text
+        return _cache[key]
     return None
 
 
@@ -876,7 +890,10 @@ def _wiarygodny(art_text: str) -> bool:
     return litery >= len(body) * 0.3
 
 
-_trzon_cache: dict[int, tuple[int, int]] = {}
+# Kluczem jest tekst, nie id(tekst): adres zwolnionego tekstu dostaje następny i zakres przechodził
+# na inny akt. Tylko ostatnie teksty, bo słownik trzyma je w pamięci.
+_trzon_cache: dict[str, tuple[int, int]] = {}
+_TRZON_MAKS = 2
 
 
 def _trzon_aktu(text: str) -> tuple[int, int]:
@@ -887,9 +904,8 @@ def _trzon_aktu(text: str) -> tuple[int, int]:
     tym, że jego artykuły tworzą najdłuższy rosnący ciąg nagłówków w kolejności
     dokumentu — bloki przejściowe są krótkie i zaczynają numerację od początku.
     """
-    klucz = id(text)
-    if klucz in _trzon_cache:
-        return _trzon_cache[klucz]
+    if text in _trzon_cache:
+        return _trzon_cache[text]
     hd = [(m.start(), int(m.group(1)))
           for m in re.finditer(r'Art\.\s*(\d+)\s*\.', text)]
     if not hd:
@@ -917,7 +933,9 @@ def _trzon_aktu(text: str) -> tuple[int, int]:
         i = poprz[i]
     naj.reverse()
     zakres = (naj[0][0], naj[-1][0] + 4000)
-    _trzon_cache[klucz] = zakres
+    while len(_trzon_cache) >= _TRZON_MAKS:
+        del _trzon_cache[next(iter(_trzon_cache))]
+    _trzon_cache[text] = zakres
     return zakres
 
 
@@ -1295,10 +1313,11 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
     W treści artykułu zostaje tylko obowiązujące brzmienie każdej podjednostki
     (uwagi o wyborze w _uwagi_jedn).
     """
-    if key in _jedn_cache:
-        return _jedn_cache[key]
-    mapa = _odnosniki(key, raw_html)
     dzis = _dzis()
+    if key in _jedn_cache and _jedn_dzien.get(key) == dzis:
+        return _jedn_cache[key]
+    _zapomnij_jednostki(key)    # brzmienia zależą od dnia: instancja działa dłużej niż jeden dzień
+    mapa = _odnosniki(key, raw_html)
     out = []
     jedn_re = _UNIT_RE if 'class="unit unit_arti' in raw_html else _UNIT_PARA_RE
     for m in jedn_re.finditer(raw_html):
@@ -1351,7 +1370,7 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
             out.append((wklejony.group(1).lower(), _strip_html(fragment[wklejony.start():]), None))
     out = _napraw_zlepki(key, out)
     out = _napraw_sklejki_html(key, out)
-    _jedn_cache[key] = out
+    _jedn_cache[key], _jedn_dzien[key] = out, dzis
     return out
 
 
@@ -1747,7 +1766,7 @@ async def _odpowiedz_pl(info: dict, art: str, ustep: str | None, ref: str) -> st
                 f"najnowszego tekstu jednolitego ({najnowszy['id']}) — awaria po stronie "
                 f"api.sejm.gov.pl. Spróbuj za chwilę.")
     if najnowszy["html"]:
-        text = await _fetch_pl(info)
+        text = await _fetch_pl(info, tj)
         if text is None:
             return f"❌ Nie udało się pobrać {info['name']} (sieć/ELI)"
         key = _klucz_pl(info)
@@ -1825,7 +1844,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     html_teksty: list[str] = []
     data_html = ""
     if starszy:
-        await _fetch_pl(info)
+        await _fetch_pl(info, tj)
         key = _klucz_pl(info)
         if key in _html_cache:
             jedn = _jednostki_html(key, _html_cache[key])

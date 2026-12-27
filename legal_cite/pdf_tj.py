@@ -1033,6 +1033,7 @@ class OdczytPDF:
     wyjasnienia: bytearray           # które słowa warstwy to nagłówki stron i przypisy
     md: str = ""                     # drzewo eli2md — do wyboru brzmień na inny dzień (na_dzien)
     znaczniki: bytearray = dataclasses.field(default_factory=bytearray)  # ODN/ETYK słów warstwy
+    dzien: _dt.date | None = None    # dzień, na który wybrano brzmienia w jednostkach
 
     def wiernosc(self, jedn: Jednostka) -> WynikWiernosci:
         """Kontrola jednostki na warstwie tekstowej tego odczytu."""
@@ -1043,6 +1044,12 @@ class OdczytPDF:
 
 
 _odczyty: dict[str, OdczytPDF] = {}
+
+
+def _na_dzis(od: OdczytPDF) -> bool:
+    return od.dzien is None or od.dzien == _dt.date.today()
+
+
 _blokady: dict[str, asyncio.Lock] = {}
 # Konwersja eli2md to minuta CPU i setki MB; przy dowolnych ustawach (adres Dz.U.,
 # katalog) seria zapytań o różne akty uruchamiała je równolegle — jedna naraz.
@@ -1172,12 +1179,18 @@ async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = N
     z Dz.U. plik typu „U” z ELI (tekst ujednolicony Kancelarii Sejmu, np.
     Konstytucja: D19970483Lj.pdf); pamięć podręczna osobna."""
     klucz = ident + ("#U" if plik_u else "")
-    if klucz in _odczyty:
+    if klucz in _odczyty and _na_dzis(_odczyty[klucz]):
         return _odczyty[klucz]
     lock = _blokady.setdefault(klucz, asyncio.Lock())
     async with lock:
         if klucz in _odczyty:
-            return _odczyty[klucz]
+            od = _odczyty[klucz]
+            if not _na_dzis(od):    # konwersja zostaje, brzmienia wybieramy na nowy dzień
+                dzien = _dt.date.today()
+                jednostki, monotoniczne = await asyncio.to_thread(jednostki_md, od.md, od.przypisy, dzien)
+                od = _odczyty[klucz] = dataclasses.replace(
+                    od, jednostki=jednostki, monotoniczne=monotoniczne, dzien=dzien)
+            return od
         pub, year, pos = ident.split("/")
         url_pdf = (f"{BASE}/{pub}/{year}/{pos}/text/U/{plik_u}" if plik_u
                    else f"{BASE}/{pub}/{year}/{pos}/text.pdf")
@@ -1203,7 +1216,8 @@ async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = N
                 asyncio.to_thread(_konwertuj, pdf_path, md_path),
                 asyncio.to_thread(_warstwa, pdf_path, txt_path))
         przypisy = przypisy_md(md)
-        jednostki, monotoniczne = jednostki_md(md, przypisy)
+        dzien = _dt.date.today()
+        jednostki, monotoniczne = jednostki_md(md, przypisy, dzien)
         raw_tok, znaczniki = _tokeny_warstwy(raw) if raw else ([], bytearray())
         wyjasnienia = wyjasnienia_warstwy(raw_tok, przypisy, pos.rstrip("U"), znaczniki)
         wynik = OdczytPDF(ident=ident, url_pdf=url_pdf, sha256=sha,
@@ -1211,7 +1225,8 @@ async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = N
                           adres=meta_tj.get("displayAddress") or ident,
                           konwerter=wersja, pdftotext=wersja_pdftotext() if raw else None,
                           jednostki=jednostki, przypisy=przypisy, monotoniczne=monotoniczne,
-                          raw_tok=raw_tok, wyjasnienia=wyjasnienia, md=md, znaczniki=znaczniki)
+                          raw_tok=raw_tok, wyjasnienia=wyjasnienia, md=md, znaczniki=znaczniki,
+                          dzien=dzien)
         logger.info("odczyt pdf %s: artykulow=%d monotonicznie=%s pdftotext=%s",
                     ident, len(jednostki), monotoniczne, bool(raw))
         _odczyty[klucz] = wynik
