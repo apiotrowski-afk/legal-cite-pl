@@ -105,9 +105,9 @@ stan = {"n": 0}
 
 def handler(request):
     stan["n"] += 1
-    if stan["n"] == 1:
+    if stan["n"] <= 2:   # pobranie i jego ponowienie
         return httpx.Response(503, json={"error": "tymczasowa awaria"})
-    return httpx.Response(200, json={"title": "Ustawa z dnia 1 lutego 2020 r. o fikcyjnych rejestrach"})
+    return httpx.Response(200, json={"ELI": "DU/2020/1", "title": "Ustawa z dnia 1 lutego 2020 r. o fikcyjnych rejestrach"})
 
 
 async def _meta_dwa_razy():
@@ -115,11 +115,11 @@ async def _meta_dwa_razy():
         try:
             await nd._meta(c, "DU/2020/1")
             pierwszy = "ok"
-        except httpx.HTTPStatusError:
+        except nd.core.AwariaMetadanych:
             pierwszy = "blad"
         return pierwszy, (await nd._meta(c, "DU/2020/1"))["title"]
 pierwszy, tytul = asyncio.run(_meta_dwa_razy())
-sprawdz(pierwszy == "blad" and tytul.startswith("Ustawa") and stan["n"] == 2, "503 nie jest zapamiętane: druga próba pobiera od nowa")
+sprawdz(pierwszy == "blad" and tytul.startswith("Ustawa") and stan["n"] == 3, "503 nie jest zapamiętane: druga próba pobiera od nowa")
 
 # 9. HTTP 200 z błędnym obiektem metadanych w ścieżce historycznej nie wywraca `_nowelizacje`
 def h200(request):

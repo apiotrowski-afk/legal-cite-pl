@@ -60,14 +60,12 @@ def _data(s: str | None) -> _dt.date | None:
 
 
 async def _meta(c: httpx.AsyncClient, ident: str) -> dict:
+    """Metadane aktu z pamięci albo z ELI; core.AwariaMetadanych, gdy odpowiedź nie opisuje TEGO aktu. Cudzy
+    wykaz tekstów jednolitych dawał przepis innej ustawy pod nazwą pytanej."""
     hit = _akty.get(ident)
     if hit and time.monotonic() - hit[0] < _TTL:
         return hit[1]
-    r = await c.get(f"{BASE}/{ident}")
-    r.raise_for_status()              # 503 z JSON-em „awaria” nie może trafić do pamięci podręcznej
-    meta = r.json()
-    if not isinstance(meta, dict) or not (meta.get("title") or meta.get("address") or meta.get("ELI")):
-        raise ValueError(f"metadane {ident}: nierozpoznana odpowiedź")
+    meta = await core._pobierz_metadane(c, ident)
     _akty[ident] = (time.monotonic(), meta)
     return meta
 
@@ -949,7 +947,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                 info = await core._rozporzadzenie_z_tytulu(act)
             if info is None:
                 info = await core._akt_z_tytulu(act)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, core.AwariaMetadanych):
             return f"❌ Nie udało się pobrać metadanych aktu {act} z api.sejm.gov.pl"
         if isinstance(info, str):
             return info
@@ -970,7 +968,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         try:
             meta, teksty = await _teksty(c, info)
         except (httpx.HTTPError, ValueError) as e:
-            return f"❌ Nie udało się pobrać metadanych {nazwa} z api.sejm.gov.pl ({type(e).__name__})"
+            return f"❌ Nie udało się pobrać metadanych {nazwa} z api.sejm.gov.pl ({e})"
         wejscie = _data(meta.get("entryIntoForce"))
         if wejscie and dzien < wejscie:
             return (f"❌ {nazwa} weszła w życie {wejscie:%d.%m.%Y}; w dniu {dzien:%d.%m.%Y} "

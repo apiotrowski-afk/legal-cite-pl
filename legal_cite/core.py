@@ -261,8 +261,10 @@ _tj_cache: dict[str, tuple[float, list[dict]]] = {}
 _TJ_TTL = 6 * 3600
 
 
-class AwariaMetadanych(Exception):
-    """ELI nie oddało metadanych aktu (sieć, 5xx, treść, która nie opisuje aktu)."""
+class AwariaMetadanych(ValueError):
+    """ELI nie oddało metadanych aktu (sieć, 5xx, treść, która nie opisuje aktu). http — kod ostatniej
+    odpowiedzi z błędem HTTP."""
+    http: int | None = None
 
 
 async def _pobierz_metadane(c: httpx.AsyncClient, ident: str) -> dict:
@@ -270,21 +272,25 @@ async def _pobierz_metadane(c: httpx.AsyncClient, ident: str) -> dict:
     opisywać TEN akt (pole ELI): przeciążone API oddaje JSON bez tego pola, a akt bez wykazu t.j. wygląda
     jak akt, który nigdy nie miał tekstu jednolitego."""
     url = f"https://api.sejm.gov.pl/eli/acts/{ident}"
-    powod = ""
+    powod, http = "", None
     for proba in range(2):
         if proba:
             await asyncio.sleep(1)
+        http = None
         try:
             r = await (c.get(url, timeout=10) if proba else c.get(url))
             r.raise_for_status()
             meta = r.json()
         except (httpx.HTTPError, ValueError) as e:
             powod = type(e).__name__
+            http = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
             continue
         if isinstance(meta, dict) and meta.get("ELI") == ident and isinstance(meta.get("references", {}), dict):
             return meta
         powod = "nierozpoznana odpowiedź"
-    raise AwariaMetadanych(f"{ident}: {powod}")
+    awaria = AwariaMetadanych(f"{ident}: {powod}")
+    awaria.http = http
+    raise awaria
 
 
 async def _teksty_jednolite(info: dict) -> list[dict]:
@@ -2048,23 +2054,21 @@ async def _akt_z_adresu(tekst: str) -> dict | str | None:
         rok, poz = m.group("rok"), m.group("poz")
     else:
         pub, rok, poz = m.group("pub2").upper(), m.group("rok2"), m.group("poz2")
-    ident = klucz = f"{pub}/{rok}/{poz}"
+    ident = klucz = f"{pub}/{rok}/{int(poz)}"   # „poz. 093” to pozycja 93
     if klucz in _akty_z_adresu and time.time() - _akty_z_adresu[klucz][0] < _KATALOG_TTL:
         return _akty_z_adresu[klucz][1]
-    base = "https://api.sejm.gov.pl/eli/acts"
     async with httpx.AsyncClient(follow_redirects=True, timeout=25, headers=_HEADERS) as c:
-        r = await c.get(f"{base}/{ident}")
-        if r.status_code == 404:
-            return (f"❌ W {'Dzienniku Ustaw' if pub == 'DU' else 'Monitorze Polskim'} nie ma pozycji "
-                    f"{_adres_dz_u(ident)} (API ELI: 404).")
-        r.raise_for_status()
-        meta = r.json()
+        try:
+            meta = await _pobierz_metadane(c, ident)
+        except AwariaMetadanych as e:
+            if e.http == 404:
+                return (f"❌ W {'Dzienniku Ustaw' if pub == 'DU' else 'Monitorze Polskim'} nie ma pozycji "
+                        f"{_adres_dz_u(ident)} (API ELI: 404).")
+            raise
         dla = (meta.get("references") or {}).get("Tekst jednolity dla aktu") or []
         if dla and dla[0].get("id"):
             ident = dla[0]["id"]
-            r = await c.get(f"{base}/{ident}")
-            r.raise_for_status()
-            meta = r.json()
+            meta = await _pobierz_metadane(c, ident)
     if meta.get("type") in _TYPY_UMOWY:
         wynik = (f"❌ {_adres_dz_u(ident)} to {(meta.get('type') or 'akt').lower()} "
                  f"({(meta.get('title') or '')[:100]}). Umowy międzynarodowe są w ELI tylko jako PDF "
@@ -2737,11 +2741,13 @@ async def verify_article(citation: str) -> str:
 
     try:
         info = await _akt_z_adresu(act)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, AwariaMetadanych):
         return f"❌ Nie udało się pobrać metadanych aktu {act} z api.sejm.gov.pl"
     if info is None:
         try:
             info = await _rozporzadzenie_z_tytulu(act)
+        except AwariaMetadanych:
+            return f"❌ Nie udało się pobrać metadanych aktu {act} z api.sejm.gov.pl"
         except httpx.HTTPError:
             return f"❌ Nie udało się przeszukać rozporządzeń w api.sejm.gov.pl"
     if info is None:

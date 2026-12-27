@@ -57,7 +57,7 @@ sprawdz(pdf_tj.tokeny("(załącznik I) do") != pdf_tj.tokeny("(załącznik II) d
 # 3
 def handler(req):
     if str(req.url).endswith("/DU/2099/1"):
-        return httpx.Response(200, json={"type": "Ustawa", "title": "Ustawa z dnia 1 stycznia 2099 r. o przyszłości",
+        return httpx.Response(200, json={"ELI": "DU/2099/1", "type": "Ustawa", "title": "Ustawa z dnia 1 stycznia 2099 r. o przyszłości",
                                          "status": "oczekujący na wejście w życie", "entryIntoForce": "2099-06-01"})
     return httpx.Response(404, json={})
 
