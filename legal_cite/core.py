@@ -1914,18 +1914,23 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         uwaga_odstepu = _uwaga_sklejki(_klucz_pl(info), tekst, ustep)
         roznice = _pisownia_w_pdf(tekst, jedn, ustep)
         if roznice:
-            tekst = pdf_tj.lacz_nie_jak_w_druku(tekst, jedn.czysty(), od.raw_tok)
+            z_html, druk = tekst, jedn.czysty()
+            tekst, przeniesiona = pdf_tj.lacz_nie_jak_w_druku(z_html, druk, od.raw_tok)
+            if ustep and przeniesiona:      # tylko zmiany w ustępie, który trafi do odpowiedzi
+                przed, po = _cut_ustep(z_html, ustep), _cut_ustep(tekst, ustep)
+                przeniesiona = pdf_tj.lacz_nie_jak_w_druku(przed, po, od.raw_tok)[1] if przed and po else []
             pisownia = _pisownia_w_pdf(tekst, jedn, ustep)
-            przeniesiona = [p for p in roznice if p not in pisownia]
         zrodlo = "urzedowy_html_z_pisownia_nie_z_pdf" if przeniesiona else "urzedowy_html"
-        wiernosc = ("potwierdzona_te_same_slowa_w_najnowszym_tj" if roznice
+        wiernosc = ("potwierdzona_zgodna_poza_odstepami_w_najnowszym_tj" if roznice
                     else "potwierdzona_identycznym_brzmieniem_w_najnowszym_tj")
         naglowek = (f"(źródło: api.sejm.gov.pl, tekst urzędowy HTML t.j. {starszy_id}"
                     + (", pisownia „nie” wg najnowszego t.j.; " if przeniesiona else "; ")
-                    + ("te same słowa" if roznice else "brzmienie identyczne")
+                    + ("treść zgodna poza odstępami" if roznice else "brzmienie identyczne")
                     + f" w najnowszym t.j. {adres} z {od.data_tj}, "
                     f"dostępnym tylko w PDF — odczyt {od.konwerter}, kontrola pdftotext: "
-                    f"{kontrola_pdf})")
+                    f"{kontrola_pdf})"
+                    + (f"\n⚠ TEKST Z DWÓCH ŹRÓDEŁ — słowa z urzędowego HTML, pisownia „nie” z NIEURZĘDOWEGO odczytu "
+                       f"PDF (sha256 {od.sha256[:16]}…); wiążący jest PDF: {url_pdf}" if przeniesiona else ""))
     else:
         if rel == "rozny":
             miedzy = _nowelizacje_miedzy(zmieniajace, data_html, od.data_tj)
@@ -1971,8 +1976,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     aktualnosc, akt_kod, pola_nowel = _aktualnosc_pl(zmieniajace, od.data_tj)
 
     uwagi = "".join("\n\n" + u for u in jedn.uwagi)
-    z_html = rel == "identyczny"
-    if z_html:
+    if rel == "identyczny":
         uwagi = uwaga_odstepu + uwagi
         if przeniesiona:
             uwagi = pdf_tj.uwaga_przeniesienia(przeniesiona, f"{adres}, odczyt PDF", starszy_id) + uwagi
@@ -1992,7 +1996,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
     cytuj = (f"tekst urzędowy, t.j. {starszy_id}, potwierdzony w {adres}"
              if zrodlo == "urzedowy_html" else
              f"{adres}, słowa wg urzędowego HTML t.j. {starszy_id}, pisownia wg nieurzędowego odczytu PDF"
-             if z_html else
+             if przeniesiona else
              f"nieurzędowy odczyt {adres} (PDF), nie tekst urzędowy")
     return (f"{znacznik} **{info['name']}**, {ref}\n{naglowek}\n"
             f"Aktualność: {aktualnosc}\n\n{tekst}{uwagi}\n\n"

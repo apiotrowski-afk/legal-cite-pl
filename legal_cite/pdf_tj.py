@@ -1275,24 +1275,27 @@ def _litery(s: str) -> list[tuple[str, int]]:
     return [(z, i) for i, ch in enumerate(s) for z in unicodedata.normalize("NFKC", ch).lower() if z.isalpha()]
 
 
-def lacz_nie_jak_w_druku(html: str, druk: str, raw_tok: list[str]) -> str:
+def lacz_nie_jak_w_druku(html: str, druk: str, raw_tok: list[str]) -> tuple[str, list[tuple[str, str]]]:
     """Tekst z HTML, w którym „nie” jest złączone z następnym wyrazem tam, gdzie łączy je odczyt PDF („nie
-    dłużej” → „niedłużej”, #17). Tylko ten rodzaj różnicy i tylko formy, które ma też pdftotext: we wszystkich
-    216 różnicach w 16 ustawach ze słownika chodziło o „nie”, a inny zgubiony odstęp to raczej błąd odczytu.
-    Gdy ciągi liter nie są równe, tekst zostaje bez zmian."""
+    dłużej” → „niedłużej”, #17), i lista wykonanych zmian [(zapis w HTML, zapis po zmianie)] bez powtórzeń.
+    Tylko ten rodzaj różnicy i tylko formy, które ma też pdftotext: w ustawach ze słownika chodziło o „nie”
+    w 329 z 330 artykułów z różnicą, a inny odstęp bywa wadą jednego ze źródeł (HTML ustawy o PIT, art. 1:
+    „solidar nościową”). Gdy ciągi liter nie są równe, tekst zostaje bez zmian."""
     a, b = _litery(html), _litery(druk)
     if [x for x, _ in a] != [x for x, _ in b]:
-        return html
-    slowa, usun = set(raw_tok), []
-    for m in re.finditer(r"(?<![^\W_])[Nn]ie(\s+)([^\W\d_]+)(?![^\W_])", html):
+        return html, []
+    slowa, zmiany = set(raw_tok), []
+    for m in re.finditer(r"(?<![^\W_])(nie)\s+([^\W\d_]+)(?![^\W_])", html, re.I):
         k = bisect.bisect_left(a, m.start(2), key=lambda x: x[1])   # pierwsza litera wyrazu po „nie”
-        n = len(m.group(2))
-        calosc = druk[b[k - 3][1]:b[k + n - 1][1] + 1]
-        if calosc.lower() == "nie" + m.group(2).lower() and calosc.lower() in slowa:
-            usun.append(m.span(1))
-    for od, do in reversed(usun):
-        html = html[:od] + html[do:]
-    return html
+        od, do = b[k - 3][1], b[k + len(m.group(2)) - 1][1] + 1
+        nowy = m.group(1) + m.group(2)
+        # w druku to też musi być osobny wyraz: „niepóźniejniż” to zgubiony odstęp, nie pisownia
+        if (druk[od:do].lower() == nowy.lower() and nowy.lower() in slowa
+                and not druk[od - 1:od].isalnum() and not druk[do:do + 1].isalnum()):
+            zmiany.append((m.span(), m.group(0), nowy))
+    for (od, do), _, nowy in reversed(zmiany):
+        html = html[:od] + nowy + html[do:]
+    return html, list(dict.fromkeys((" ".join(stary.split()), nowy) for _, stary, nowy in zmiany))
 
 
 def uwaga_pisowni(pary: list[tuple[str, str]], gdzie: str) -> str:

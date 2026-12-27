@@ -2,7 +2,7 @@
 
     python testy/pisownia_i_sklejki.py
 """
-import pathlib, sys
+import asyncio, pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from legal_cite import core, na_dzien, pdf_tj
 
@@ -69,7 +69,7 @@ sprawdz(na_dzien._taki_sam(a, b) and "„niepóźniej” zamiast „nie późnie
         "na dzień: te same słowa, uwaga o pisowni")
 sprawdz(na_dzien._pisownia_w_kolejnym(a, a, nast) == "", "na dzień: bez różnic bez uwagi")
 # --- „nie” złączone za najnowszym drukiem
-l = lambda a, b, raw="niepóźniej niewięcej": pdf_tj.lacz_nie_jak_w_druku(a, b, raw.split())  # noqa: E731
+l = lambda a, b, raw="niepóźniej niewięcej": pdf_tj.lacz_nie_jak_w_druku(a, b, raw.split())[0]  # noqa: E731
 sprawdz(l("Art. 5. Nie  później niż 3 dni, nie więcej.", "Art. 5. Niepóźniej niż 3 dni, niewięcej.")
         == "Art. 5. Niepóźniej niż 3 dni, niewięcej.", "„nie” łączone jak w druku, wielka litera i liczby bez zmian")
 sprawdz(l("nie później, a nie później", "niepóźniej, a nie później") == "niepóźniej, a nie później",
@@ -81,6 +81,48 @@ sprawdz(l("nie później", "nie wcześniej") == "nie później" and l("niepóźn
 sprawdz(l("art. 6¹ nie później", "art. 6[1] niepóźniej") == "art. 6¹ niepóźniej", "indeks górny nie przesuwa pozycji")
 sprawdz(l("poczynanie później", "poczynanie później") == "poczynanie później", "„nie” na końcu wyrazu to nie partykuła")
 
+
+sprawdz(l("Nie później. „NIE PÓŹNIEJ”.", "Niepóźniej. „NIEPÓŹNIEJ”.") == "Niepóźniej. „NIEPÓŹNIEJ”.", "wersaliki też")
+t, zm = pdf_tj.lacz_nie_jak_w_druku("Nie później niż 3 dni; nie później niż 5 dni.",
+                                    "Niepóźniejniż 3 dni; niepóźniej niż 5 dni.", ["niepóźniej"])
+sprawdz(t == "Nie później niż 3 dni; niepóźniej niż 5 dni." and zm == [("nie później", "niepóźniej")],
+        "„niepóźniejniż” to błąd odczytu; lista zawiera tylko wykonane zmiany")
+
+
+# --- cała odpowiedź: tekst, ikona, źródło i uwagi mówią to samo
+def odpowiedz(html, druk, ustep=None):
+    from legal_cite import core as c
+    key = c._klucz_pl(INFO)
+    c._html_cache[key] = html
+    c._cache[key] = c._strip_html(html)
+    j = pdf_tj.Jednostka("1", "1", druk, [], None)
+    od = pdf_tj.OdczytPDF("DU/2099/2", "", "ab" * 32, "2099-01-01", "Dz.U. 2099 poz. 2", "eli2md", "pdftotext", [j], {},
+                          True, pdf_tj.tokeny(druk), bytearray())
+    od.wiernosc = lambda _: pdf_tj.WynikWiernosci(True)
+
+    async def odczyt(*_):
+        return od
+    pdf_tj.odczyt, pdf_tj.konwerter_dostepny = odczyt, lambda: True
+    tj = [{"id": "DU/2099/2", "html": False, "meta": {"displayAddress": "Dz.U. 2099 poz. 2"}, "zmieniajace": []},
+          {"id": "DU/2098/1", "html": True, "html_text": html, "meta": {}, "zmieniajace": []}]
+    return asyncio.run(c._odpowiedz_pdf(INFO, tj, "1", ustep, "art. 1"))
+
+
+INFO = {"pub": "DU", "year": 2090, "pos": 1, "name": "Ustawa testowa"}
+H = art("1", "Termin wynosi nie później niż 7 dni.", "Opłata wynosi 9 zł.")
+D = "Art. 1. 1. Termin wynosi niepóźniej niż 7 dni. 2. Opłata wynosi 9 zł."
+for u in (None, "1"):
+    o = odpowiedz(H, D, u)
+    sprawdz(o.startswith("📄") and "wynosi niepóźniej niż 7" in o and "„niepóźniej” (HTML: „nie później”)" in o
+            and "zrodlo=urzedowy_html_z_pisownia_nie_z_pdf" in o and "pisownia=z_najnowszego_tj" in o
+            and "zgodna_poza_odstepami" in o and "nie_nazywaj_tekstem_urzedowym=tak" in o
+            and "DU/2099/2/text.pdf" in o and "abab" in o, f"odpowiedź z przeniesioną pisownią (ustęp {u})")
+o = odpowiedz(H, D, "2")
+sprawdz(o.startswith("📜") and "⚠" not in o and "zrodlo=urzedowy_html;" in o and "identycznym_brzmieniem" in o,
+        "ustęp bez różnicy: tekst urzędowy bez uwagi")
+o = odpowiedz(H, D.replace("wynosi niepóźniej", "wynosiniepóźniej"))
+sprawdz(o.startswith("📜") and "nie później niż" in o and "zrodlo=urzedowy_html;" in o
+        and "pisownia=inna_w_najnowszym_tj" in o and "zgodna_poza_odstepami" in o, "inna różnica odstępów: tekst z HTML i uwaga")
 
 print("\nBŁĘDÓW:", bledy)
 sys.exit(bool(bledy))
