@@ -1308,9 +1308,28 @@ def _wybierz_podjednostki_html(html: str, mapa: dict[str, str], dzis: _dt.date,
 # drukuje „<B>Art. 15. </B>” w akapicie art. 14 ust. 4 i nie daje art. 15 własnej jednostki.
 _STRUKTURA_W_ART_RE = re.compile(
     r'<div class="unit unit_(?:chpt|bran|sect|schp|subchpt|titl|book|part|divi)\b', re.IGNORECASE)
-_OBCY_AKAPIT_RE = re.compile(
-    r'<div data-template="xText"[^>]*\bALIGN="center"[^>]*>.*?</div>'
-    r'|<div data-template="xText"[^>]*>\s*\(Dz\.\s*U\.[^()<]*\)\s*\.?\s*</div>', re.IGNORECASE | re.DOTALL)
+_AKAPIT_CENTER_RE = re.compile(
+    r'<div data-template="xText"[^>]*\bALIGN="center"[^>]*>(.*?)</div>', re.IGNORECASE | re.DOTALL)
+_ZABLAKANY_DZU_RE = re.compile(
+    r'<div data-template="xText"[^>]*>\s*\(Dz\.\s*U\.[^()<]*\)\s*\.?\s*</div>', re.IGNORECASE)
+_POCZATEK_POGRUBIONY_RE = re.compile(r'\s*(?:<(?!B\b)[^>]*>\s*)*<B\b', re.IGNORECASE)
+_NAGLOWEK_JEDNOSTKI_RE = re.compile(
+    r'(?:DZIAŁ|ROZDZIAŁ|ODDZIAŁ|TYTUŁ|KSIĘGA|CZĘŚĆ)\b'
+    r'|(?:Dział|Rozdział|Oddział|Tytuł|Księga|Część)\s+[IVXLCDM\d]\S*(?:\s[^.;:,]*)?$'
+    r'|\((?=[^()]*(?:uchylon|skreślon))[^()]*(?:rozdział|dział|tytuł|księg|częś|przepis|oznaczeni)', re.UNICODE)
+
+
+def _bez_obcych_akapitow(html: str) -> str:
+    """Usuwa z artykułu wyśrodkowane nagłówki i zabłąkane przypisy. Samo wyśrodkowanie nie wystarcza: ELI środkuje
+    też treść (art. 68 § 1 k.p. w t.j. 2022, wzory w art. 27 u.p.d.o.f.), a jej usunięcie dawało puste „§ 1.”."""
+    def zamien(m: re.Match) -> str:
+        bez_przypisu = re.sub(r'<A\b[^>]*gloss-link.*', '', m.group(1), flags=re.IGNORECASE | re.DOTALL)
+        tekst = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>|&nbsp;', ' ', bez_przypisu)).strip()
+        naglowek = _POCZATEK_POGRUBIONY_RE.match(m.group(1)) or _NAGLOWEK_JEDNOSTKI_RE.match(tekst)
+        return "" if naglowek else m.group(0)
+    return _ZABLAKANY_DZU_RE.sub("", _AKAPIT_CENTER_RE.sub(zamien, html))
+
+
 _WKLEJONY_ART_RE = re.compile(r'<B\b[^>]*>\s*Art\.(?:\s|&nbsp;)*(\d+[a-z]*)\s*\.\s*</B>', re.IGNORECASE)
 
 
@@ -1339,10 +1358,10 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
         struktura = _STRUKTURA_W_ART_RE.search(fragment, 1)
         if struktura and "cite-box" not in fragment[:struktura.start()]:
             fragment = fragment[:struktura.start()]
-        # wyśrodkowany akapit to nagłówek („CZĘŚĆ WOJSKOWA” w § 2 art. 316 k.k., t.j. 2016),
+        # wyśrodkowany akapit bywa nagłówkiem („CZĘŚĆ WOJSKOWA” w § 2 art. 316 k.k., t.j. 2016),
         # a samotne „(Dz. U. poz. 1638).” to zabłąkany przypis (art. 430 k.c., t.j. 2020)
         if "cite-box" not in fragment:
-            fragment = _OBCY_AKAPIT_RE.sub("", fragment)
+            fragment = _bez_obcych_akapitow(fragment)
             # odnośnik-glosa z wykazem dyrektyw w treści artykułu (art. 516 k.s.h., t.j. 2013)
             while (g := re.search(r'<div class="unit unit_none pro-gloss', fragment)):
                 fragment = fragment[:g.start()] + fragment[_koniec_div(fragment, g.start()):]

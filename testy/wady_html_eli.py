@@ -5,6 +5,7 @@ Przypadki z masowego testu „na dzień” (2026-11-10, osiem kodeksów, ok. 25 
 - wyśrodkowany nagłówek „CZĘŚĆ WOJSKOWA” w § 2 art. 316 k.k. (t.j. 2016);
 - zabłąkany przypis „(Dz. U. poz. 1638).” w art. 430 k.c. (t.j. 2020);
 - glosa z wykazem dyrektyw w art. 516 k.s.h. (t.j. 2013);
+- wyśrodkowana TREŚĆ, której nie wolno usunąć: zdanie w art. 68 § 1 k.p. (t.j. 2022), wzór w art. 27 u.p.d.o.f. (t.j. 2020);
 - „l” i „1” zamienione w numerze: `arti_5891` = art. 589l, `arti_61ls` = art. 611s (k.p.k., t.j. 2016).
 
     python testy/wady_html_eli.py
@@ -23,7 +24,21 @@ def tekst(t):
     return f'<div data-template="xText" CLASS="pro-text">{t}</div>'
 
 
+def srodek(t):
+    return f'<div data-template="xText" CLASS="pro-text" ALIGN="center">{t}</div>'
+
+
+GLOSA = '<A class="gloss-link tooltip" href="#g"><sup>1)</sup><span><span>Ustawa dokonuje transpozycji dyrektyw.</span></span></A>'
 HTML = "".join([
+    art("68", '<h3>§&nbsp;1.</h3>' + srodek("Stosunek pracy nawiązuje się na podstawie powołania. ")),
+    art("27", tekst("Podatek:") + srodek("871 zł 70 gr × (podstawa obliczenia podatku - 8000 zł) ÷ 5000 zł")),
+    art("28", tekst("Rysunek:") + srodek("patrz oryginał")),
+    art("29", '<h3>§&nbsp;1.</h3>' + srodek("(uchylony)")),
+    art("30", tekst("Trzydzieści.") + srodek("Rozdział 2" + GLOSA)),
+    art("31", tekst("Trzydzieści jeden.") + srodek("(oznaczenie rozdziału 1 i tytuł - uchylone)")),
+    art("32", tekst("Trzydzieści dwa.") + srodek("DZIAŁ IIda")),
+    art("33", srodek("Rozdział 5 stosuje się odpowiednio.")),
+    art("34", srodek("Sąd wydaje <B>postanowienie</B>.")),
     art("15", tekst("Sąd właściwy pozostaje właściwy.")
         + '<div class="unit unit_chpt pro-text with-title" id="x-chpt_1" data-id="chpt_1"><h3>Rozdział 1 Właściwość rzeczowa</h3></div>'),
     art("316", tekst("Podrobione znaki należy usunąć.")
@@ -43,6 +58,15 @@ PRZYPADKI = [
     ("316", "usunąć", "WOJSKOWA"),
     ("430", "czynności", "1638"),
     ("516", "przeprowadzone", "2001/24"),
+    ("68", "nawiązuje się na podstawie powołania", None),
+    ("27", "871 zł 70 gr × (podstawa", None),
+    ("28", "patrz oryginał", None),
+    ("29", "(uchylony)", None),
+    ("30", "Trzydzieści", "Rozdział"),
+    ("31", "jeden", "oznaczenie"),
+    ("32", "dwa", "DZIAŁ"),
+    ("33", "stosuje się odpowiednio", None),
+    ("34", "postanowienie", None),
     ("589l", "niezwłocznie", None),
     ("611s", "Trybunałem", None),
     ("701", "jeden", None),          # zwykły numer z „1” na końcu — bez zmian
