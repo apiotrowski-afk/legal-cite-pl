@@ -1331,6 +1331,12 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         if wejscie and dzien < wejscie:
             return await _przed_wejsciem(c, meta, info, nazwa, ref, art, dzien, wejscie)
         odroczony = await _pozniejszy_termin(c, meta, info, ref, art, dzien, wejscie) if wejscie else None
+        # akt wykonawczy po uchyleniu ustawy upoważniającej: ELI nadal podaje „obowiązujący” (#20)
+        podstawa = await core._stan_podstawy(c, meta) or {}
+        if podstawa.get("stan") == "uchylona" and all(not d or (_data(d) or dzien) <= dzien for _, d in podstawa["akty"]):
+            odroczony = core._opis_uchylonej_podstawy(podstawa["akty"]) + "."
+        elif podstawa.get("stan") == "nieznana":
+            odroczony = odroczony or "nie udało się sprawdzić, czy w tym dniu obowiązywała podstawa prawna tego aktu."
         przed = [w for w in teksty if w["data"] and w["data"] <= dzien]
         po = [w for w in teksty if w["data"] and w["data"] > dzien]
         # najbliższy czytelny tekst przed dniem
