@@ -57,7 +57,7 @@ def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien
         if "Trybunał" in (akty[ident] or ""):
             return akty[ident]
         return f"{WSTEP}{akty[ident]} {'' if 'Ustawa wchodzi' in akty[ident] else KONIEC}" if akty.get(ident) else None
-    nd._segmenty.clear(); nd._html_tj.clear(); nd._bez_odroczen.clear(); nd.core._odn_cache.clear()
+    nd._segmenty.clear(); nd._html_tj.clear(); nd._bez_odroczen.clear(); nd._koncowe.clear(); nd.core._odn_cache.clear()
     if przypis:      # przypis przy art. 5 w kolejnym tekście jednolitym
         nd._html_tj["DU/2014/121"] = ('<div class="unit unit_arti" id="arti_5" data-id="arti_5"><h3>Art. 5.</h3><a class="gloss-link" href="#g">'
                                       f'<sup>1)</sup><span class="tooltip-text">{przypis}</span></a> Brzmienie.</div>')
@@ -217,18 +217,26 @@ for wyjatki, dzien, data in (
         (", z wyjątkiem art. 5, który wchodzi w życie po upływie roku od dnia ogłoszenia.", "2010-11-16", None),
         (", z wyjątkiem art. 5, który wchodzi w życie z dniem ogłoszenia.", "2010-06-01", None),
         (", z wyjątkiem: 1) art. 7: a) pkt 1, który wchodzi w życie z dniem 1 marca 2010 r., b) pkt 2, który wchodzi w życie z dniem 1 stycznia 2011 r.", "2010-06-01", None),
+        (", z wyjątkiem: 1) art. 5: a) pkt 1, który wchodzi w życie z dniem 1 marca 2010 r., b) pkt 2, który wchodzi w życie z dniem 1 stycznia 2011 r.", "2010-06-01", "01.01.2011"),
+        (", z wyjątkiem: 1) art. 7, który wchodzi w życie z dniem 1 marca 2010 r.; 2) przepisów dotyczących rejestru, które wchodzą w życie z dniem 1 stycznia 2011 r.", "2010-06-01", "01.01.2011"),
+        (", z wyjątkiem art. 5 - z dniem 1 stycznia 2011 r.", "2010-06-01", "osobny termin"),
+        (", z wyjątkiem art. 5, który wchodzi w życie z dniem ogłoszenia komunikatu ministra.", "2010-06-01", "osobny termin"),
+        (", z wyjątkiem art. 5, który wchodzi w życie z dniem określonym w komunikacie.", "2014-06-01", "osobny termin"),
+        (", z wyjątkiem art. 5, który wchodzi w życie z dniem uzyskania przez Rzeczpospolitą Polską członkostwa w Unii Europejskiej.", "2010-06-01", None),
+        (" Przepis art. 5 wejdzie w życie z dniem 1 stycznia 2011 r.", "2010-06-01", "Przepis art. 5 wejdzie"),
         (", z wyjątkiem przepisów dotyczących rejestru, które wchodzą w życie z dniem 1 stycznia 2011 r.", "2010-06-01", "01.01.2011"),
         (" Przepis art. 5 wchodzi w życie z dniem 1 stycznia 2011 r.", "2010-06-01", "01.01.2011"),
         (", z wyjątkiem art. 5, który wchodzi w życie z dniem określonym w komunikacie.", "2010-06-01", "osobny termin")):
     r = po_wejsciu(wyjatki, dzien)
     sprawdz(("ustalenie=nieustalone" in r and data in r and "Przepis końcowy" in r and STARY in r) if data else "ustalenie=potwierdzone" in r,
             f"po wejściu ustawy, {dzien}, {wyjatki[2:75]!r}: {'nieustalone' if data else 'potwierdzone'}")
-for t, ok in (("3–5, 8 i 9", ("3", "4", "5", "8", "9")), ("2a i IV", ("2a", "IV"))):
-    sprawdz(all(nd._w_rozdzialach(t, x) for x in ok) and not any(nd._w_rozdzialach(t, x) for x in ("2", "6", "10", "V")), f"rozdziały {t!r}")
+for t, ok in (("3–5, 8 i 9", ("3", "4", "5", "8", "9")), ("2a i IV", ("2a", "IV")), ("II–IV", ("III",))):
+    sprawdz(all(nd._w_rozdzialach(t, x) for x in ok) and not any(nd._w_rozdzialach(t, x) for x in (("I", "V", "X") if "II" in t else ("2", "6", "10"))), f"rozdziały {t!r}")
 r = po_wejsciu(", z wyjątkiem art. 5, który wchodzi w życie z dniem 1 marca 2010 r.",
                po=[("2010-02-15", "art. 90 otrzymuje brzmienie: „Art. 90. Ustawa wchodzi w życie z dniem 1 stycznia 2010 r., z wyjątkiem art. 5, który wchodzi w życie z dniem 1 marca 2011 r.”")])
 sprawdz("ustalenie=nieustalone" in r and "zmieniony" in r, "odroczony przepis odroczono ponownie: nieustalone")
 sprawdz("ustalenie=nieustalone" in po_wejsciu("", tekst=""), "świeża ustawa, przepisu końcowego nie odczytano: nieustalone")
+sprawdz("ustalenie=nieustalone" in po_wejsciu("", tekst="Art. 5. Treść."), "świeża ustawa bez przepisu końcowego (kodeks): nieustalone")
 sprawdz("ustalenie=potwierdzone" in po_wejsciu("", dzien="2013-06-01", tekst=""), "ponad 3 lata po wejściu w życie: brak odczytu nie podważa ustalenia")
 for n, ok in ((40, True), (41, False)):
     r, cz = pytaj([("2011-05-01", "w art. 77 uchyla się § 2.")] * n)

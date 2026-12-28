@@ -1147,7 +1147,9 @@ def _termin(tekst: str, ogloszenie: _dt.date | None) -> _dt.date | None:
             return None
     if not ogloszenie:
         return None
-    m = re.match(r'\s*z dniem\s+(następującym po dniu\s+)?ogłoszenia', tekst)
+    if re.match(r'\s*z dniem uzyskania przez Rzeczpospolitą Polską członkostwa w Unii Europejskiej', tekst):
+        return _dt.date(2004, 5, 1)
+    m = re.match(r'\s*z dniem\s+(następującym po dniu\s+)?ogłoszenia(?!\s+(?!ustawy|z mocą|i |oraz )\w)', tekst)
     if m:
         return ogloszenie + _dt.timedelta(days=1 if m[1] else 0)
     m = re.match(r'\s*po upływie\s+(?:(\w+)\s+)?(dni|tygodni|miesi[ęą]c\w*|lat|roku)\s+od dnia\s+ogłoszenia', tekst)
@@ -1169,25 +1171,37 @@ def _w_rozdzialach(wyliczenie: str, rozdzial: str) -> bool:
     """Czy „3–5, 8 i 9” (po słowie „rozdziałów”) obejmuje rozdział."""
     if re.search(rf'(?<![\d\w]){re.escape(rozdzial)}(?![\d\w])', wyliczenie):
         return True
-    return rozdzial.isdigit() and any(int(a) <= int(rozdzial) <= int(b)
-                                      for a, b in re.findall(r'(?<![\d\w])(\d+)\s*[–-]\s*(\d+)', wyliczenie))
+    rzymskie = {n: i for i, n in enumerate(("I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX "
+                                            "XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII XXIX XXX").split(), 1)}
+    nr = rzymskie.get(rozdzial) or (int(rozdzial) if rozdzial.isdigit() else None)
+    return nr is not None and any((rzymskie.get(a) or (int(a) if a.isdigit() else 999)) <= nr <= (rzymskie.get(b) or (int(b) if b.isdigit() else 0))
+                                  for a, b in re.findall(r'(?<![\d\w])(\d+|[IVX]+)\s*[–-]\s*(\d+|[IVX]+)(?!\w)', wyliczenie))
 
 
 def _osobne_terminy(material: str, art: str, rozdzial: str | None, ogloszenie: _dt.date | None) -> list[_dt.date | None]:
     """Terminy z przepisu końcowego dla artykułu albo jego rozdziału (None: termin, którego nie umiemy obliczyć).
     Wyjątek bez numerów artykułów („przepisów dotyczących rejestru”) też może obejmować artykuł."""
-    out, poczatek = [], 0
-    for m in re.finditer(r'(?i)\bwchodz\w+ w życie', material):
+    out, poczatek, nadrzedny = [], 0, ""
+    for m in re.finditer(r'(?i)\b(?:wchodz|wejd)\w+ w życie', material):
         czego, poczatek = material[poczatek:m.start()], m.end()
-        zakres = re.search(r'(?i)\bod art\.\s*(\d+)[a-z]*\s+do art\.\s*(\d+)', czego)
+        punkt = re.split(r'[;.]\s+(?=\d+[a-z]*\)\s|Art\.|Przepis)', czego)[-1]    # bez końcówki poprzedniego terminu
+        if re.search(r'(?i)\bart\.|rozdzia|przepis', punkt):
+            nadrzedny = punkt
+        else:       # „art. 55: a) pkt 1, który…, b) pkt 2, który…”: podpunkt dziedziczy artykuł
+            punkt = nadrzedny + " " + punkt
+        zakres = re.search(r'(?i)\bod art\.\s*(\d+)[a-z]*\s+do art\.\s*(\d+)', punkt)
         nr = re.match(r'\d+', art)
-        rozdzialy = re.search(r'(?i)\brozdzia\w*\s', czego)
-        if (_wymienia(czego, art) or (zakres and nr and int(zakres[1]) <= int(nr[0]) <= int(zakres[2]))
-                or (rozdzialy and (not rozdzial or _w_rozdzialach(czego[rozdzialy.end():], rozdzial)))
-                # opis bez numerów; „b) pkt 2, który…” to dalszy ciąg wyliczenia po „art. 55:”
-                or (not rozdzialy and "przepis" in czego and "art." not in material[:m.start()])):
+        rozdzialy = re.search(r'(?i)\brozdzia\w*\s', punkt)
+        if (_wymienia(punkt, art) or (zakres and nr and int(zakres[1]) <= int(nr[0]) <= int(zakres[2]))
+                or (rozdzialy and (not rozdzial or _w_rozdzialach(punkt[rozdzialy.end():], rozdzial)))
+                or (not rozdzialy and "przepis" in punkt.lower() and "art." not in punkt)):
             out.append(_termin(material[m.end():], ogloszenie))
+    if not out and _wymienia(re.split(r'\.\s+(?=[A-ZŁŚŻ]|\d+\))', material)[0], art) and re.search(r'z dniem|po upływie', material):
+        out.append(None)        # „z wyjątkiem art. 5 — z dniem…”: wymieniony, a terminu nie rozpoznano
     return out
+
+
+_koncowe: dict[str, tuple[dict | None, str]] = {}     # adres aktu → przepis końcowy (tekst ogłoszony się nie zmienia)
 
 
 async def _pozniejszy_termin(c: httpx.AsyncClient, meta: dict, info: dict, ref: str, art: str,
@@ -1196,27 +1210,38 @@ async def _pozniejszy_termin(c: httpx.AsyncClient, meta: dict, info: dict, ref: 
     Ustawa o zwalczaniu nieuczciwej konkurencji weszła w życie 8.12.1993, ale jej art. 28 dopiero 1.01.1995."""
     ident = f"{info['pub']}/{info['year']}/{info['pos']}"
     blisko = dzien < wejscie + _ODROCZENIE
-    try:
-        tekst = await _tekst_nowelizacji(c, ident)
-    except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
-        logger.warning("przepis koncowy %s blad=%s", ident, type(e).__name__)
-        tekst = None
-    if not tekst:
+    if ident not in _koncowe:
+        try:
+            tekst = await _tekst_nowelizacji(c, ident)
+        except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
+            logger.warning("przepis koncowy %s blad=%s", ident, type(e).__name__)
+            tekst = None
+        if tekst:       # nieudany odczyt nie trafia do pamięci
+            k = _przepis_koncowy(tekst)
+            # tekst potrzebny później tylko do ustalenia rozdziału artykułu
+            _koncowe[ident] = k, tekst if k and "<" in tekst and re.search(r'(?i)rozdzia', k["wyjatki"]) else ""
+            while len(_koncowe) > 200:
+                _koncowe.pop(next(iter(_koncowe)))
+    if ident not in _koncowe:
         return (f"nie udało się odczytać przepisu o wejściu ustawy w życie ({_adres(ident)}), a {ref} mógł mieć termin "
                 f"późniejszy niż cała ustawa ({wejscie:%d.%m.%Y})") if blisko else None
-    koncowy = _przepis_koncowy(tekst)
+    koncowy, tekst = _koncowe[ident]
     if not koncowy:
-        return None
-    struktura = _struktura(tekst, art) if "<" in tekst else None
+        return (f"w tekście aktu ({_adres(ident)}) nie rozpoznano przepisu o wejściu w życie (kodeksy wprowadza zwykle osobna "
+                f"ustawa), a {ref} mógł mieć termin późniejszy niż cały akt ({wejscie:%d.%m.%Y})") if blisko else None
+    struktura = _struktura(tekst, art) if tekst else None
     rozdzial = ((struktura or {}).get("chpt") or "").replace(" ", "") or None
     terminy = _osobne_terminy(koncowy["wyjatki"], art, rozdzial, _data(meta.get("promulgation")))
     if not terminy:
         return None
     zrodlo = f"Przepis końcowy ({_adres(ident)}): „{koncowy['cytat']}”"
+    dalej = koncowy["wyjatki"][-1500:].strip()
+    if not re.search(r'(?i)wyjątk', koncowy["terminy"]) and dalej:      # termin z osobnego zdania
+        zrodlo += f" i dalej: „{dalej[:300]}…”"
     pozne = [d for d in terminy if d and d > dzien]
     if pozne:
         return f"wg przepisu o wejściu w życie {ref} albo jego część może obowiązywać dopiero od {max(pozne):%d.%m.%Y}. {zrodlo}"
-    if None in terminy and blisko:
+    if None in terminy:
         return f"przepis o wejściu w życie ma dla {ref} albo jego części osobny termin, którego nie obliczono. {zrodlo}"
     znane = [d for d in terminy if d]
     if znane and max(znane) > wejscie and dzien < max(znane) + _ODROCZENIE and koncowy["artykul"]:
