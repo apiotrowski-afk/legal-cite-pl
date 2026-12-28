@@ -1093,23 +1093,51 @@ _KONIEC_ZDANIA = re.compile(r'(?<!\bDz)(?<!\bU)(?<!\bz)\.(?=\s*$|\s+(?:[A-ZŁŚ�
 _MAKS_CYTAT = 1200
 
 
-def _przepis_koncowy(tekst: str) -> str | None:
-    """Zdanie o wejściu ustawy w życie (ostatnie w akcie), razem z wyjątkami; None, gdy go nie rozpoznano."""
+# wyjątek z samych oznaczeń przepisów i terminów; „w zakresie…”, „od art. 3 do art. 8”, „rozdziału 2” wymagają lektury
+_ZWYKLY_WYJATEK = re.compile(
+    r'(?i)(?:\s+|[,;:.–-]|\d+[a-z]{0,3}(?![\w])\)?|[⁰¹²³⁴⁵⁶⁷⁸⁹]+|z wyjątkiem|przepis(?:u|ów)(?=\s+art\.)|art\.|ust\.|pkt|lit\.|§|tiret|zdani[ea]|[a-z](?![\w])'
+    r'|oraz|a także|któr[yae]|wchodz\w+ w życie|z dniem|z upływem|po upływie|pierwszego dnia|(?:od|do) dnia|ogłoszenia(?: ustawy)?|następując\w+ po (?:dniu|upływie)'
+    r'|uzyskania przez Rzeczpospolitą Polską członkostwa w Unii Europejskiej|dwóch|trzech|czterech|pięciu|sześciu|dziewięciu|dwunastu'
+    r'|dni|tygodni|miesi[ąę]c\w*|roku|lat|r\.|stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)*')
+
+
+def _przepis_koncowy(tekst: str) -> dict | None:
+    """Zdanie o wejściu aktu w życie (ostatnie w akcie), razem z wyjątkami; None, gdy go nie rozpoznano.
+    `terminy`: część zdania po „wchodzi w życie”; `pelny`: zdanie składa się z samych oznaczeń przepisów i terminów,
+    a w akcie nie ma innego „wchodzi w życie”; `wsteczna`: gdziekolwiek w akcie jest „z mocą od”; `artykul`: jego numer."""
     plaski = _tekst_plaski(tekst)
     trafienia = list(_ZDANIE_WEJSCIA.finditer(plaski))
     if not trafienia:
         return None
-    od = plaski[trafienia[-1].start():]
-    koniec = _KONIEC_ZDANIA.search(od, trafienia[-1].end() - trafienia[-1].start())
-    zdanie = (od[:koniec.end()] if koniec else od).strip()
-    return zdanie if len(zdanie) <= _MAKS_CYTAT else zdanie[:_MAKS_CYTAT].rstrip() + " …"
+    m = trafienia[-1]
+    koniec = _KONIEC_ZDANIA.search(plaski, m.end())
+    kon = koniec.end() if koniec else len(plaski)
+    zdanie, terminy = plaski[m.start():kon].strip(), plaski[m.end():kon]
+    numery = re.findall(r'\bArt\.\s*(\d+[a-z]*)\.', plaski[:m.end()])
+    inne = re.search(r'(?i)\b(?:wchodz|wejd|wesz)\w+ w życie', plaski[:m.start()] + " " + plaski[kon:])
+    return {"cytat": zdanie if len(zdanie) <= _MAKS_CYTAT else zdanie[:_MAKS_CYTAT].rstrip() + " …", "terminy": terminy,
+            "pelny": bool(koniec and not inne and _ZWYKLY_WYJATEK.fullmatch(terminy)),
+            "wsteczna": bool(re.search(r'(?i)\bz mocą (?:od|obowiązując|wsteczn)', plaski)),
+            "artykul": numery[-1] if numery else None}
+
+
+async def _zmiany_przepisu_koncowego(c: httpx.AsyncClient, meta: dict, numer: str, wejscie: _dt.date) -> list[str]:
+    """Nowelizacje sprzed wejścia aktu w życie, które zmieniły (albo mogły zmienić) przepis o wejściu w życie:
+    art. 93 ustawy o dowodach osobistych zmieniano trzykrotnie, zanim zaczęła obowiązywać."""
+    bez_daty: list[dict] = []
+    lista = await _nowelizacje(c, meta, _dt.date.min, _dt.date.max, numer, sprawdzaj=True, ogloszone_do=wejscie, bez_daty=bez_daty)
+    return [_adres(p["id"]) for p in lista + bez_daty if _dotyka(p)]
 
 
 async def _przed_wejsciem(c: httpx.AsyncClient, meta: dict, info: dict, nazwa: str, ref: str, art: str,
                           dzien: _dt.date, wejscie: _dt.date) -> str:
     """Odpowiedź na pytanie o dzień sprzed wejścia aktu w życie. ELI podaje termin zasadniczy, a pojedyncze przepisy
-    bywają wcześniejsze (ustawa o KRS: całość 1.01.2001, art. 6 już 14 dni po ogłoszeniu w 1997 r.)."""
-    odmowa = (f"❌ {nazwa} weszła w życie {wejscie:%d.%m.%Y}; w dniu {dzien:%d.%m.%Y} jeszcze nie obowiązywała.")
+    bywają wcześniejsze (ustawa o KRS: całość 1.01.2001, art. 6 już 14 dni po ogłoszeniu w 1997 r.). Odmawiamy tylko
+    wtedy, gdy przepis końcowy odczytano w całości i nie zmieniono go przed wejściem aktu w życie."""
+    odmowa = (f"❌ {ref} {nazwa}: w dniu {dzien:%d.%m.%Y} jeszcze nie obowiązywał. Akt co do zasady wszedł w życie "
+              f"{wejscie:%d.%m.%Y}.")
+    wstep = (f"❌ {ref} {nazwa}, brzmienie na dzień {dzien:%d.%m.%Y}: nieustalone. Akt co do zasady wszedł w życie "
+             f"{wejscie:%d.%m.%Y} (data z ELI), ")
     ogloszenie = _data(meta.get("promulgation"))
     ident = f"{info['pub']}/{info['year']}/{info['pos']}"
     try:
@@ -1117,32 +1145,29 @@ async def _przed_wejsciem(c: httpx.AsyncClient, meta: dict, info: dict, nazwa: s
     except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
         logger.warning("przepis koncowy %s blad=%s", ident, type(e).__name__)
         tekst = None
-    koncowy = _przepis_koncowy(tekst) if tekst else None
-    wsteczna = bool(koncowy and re.search(r'(?i)\bz mocą\b', koncowy))
-    if ogloszenie and dzien < ogloszenie and not wsteczna:
-        return odmowa if koncowy else f"{odmowa} Ogłoszono ją {ogloszenie:%d.%m.%Y}."
-    if tekst and koncowy and _jeden_termin(tekst):
-        return odmowa
-    wstep = (f"❌ {ref} {nazwa}, brzmienie na dzień {dzien:%d.%m.%Y}: nieustalone. Akt co do zasady wszedł w życie "
-             f"{wejscie:%d.%m.%Y}, ")
     if not tekst:
-        return (f"{wstep}ale nie udało się odczytać jego tekstu, więc nie wykluczam, że {ref} obowiązywał wcześniej. "
+        return (f"{wstep}ale nie udało się odczytać jego tekstu, więc nie wykluczam innego terminu dla {ref}. "
                 "Sprawdź przepis końcowy w Dz.U.")
+    koncowy = _przepis_koncowy(tekst)
     if not koncowy:
-        return (f"{odmowa} Data pochodzi z ELI: w tekście aktu nie rozpoznano przepisu o wejściu w życie (kodeksy "
-                "wprowadza zwykle osobna ustawa), a tam mogą być inne terminy dla pojedynczych przepisów.")
+        return (f"{wstep}ale w jego tekście nie rozpoznano przepisu o wejściu w życie (kodeksy wprowadza zwykle osobna "
+                f"ustawa), więc nie wykluczam innego terminu dla {ref}. Sprawdź przepisy wprowadzające.")
+    if ogloszenie and dzien < ogloszenie and not koncowy["wsteczna"]:
+        return f"{odmowa} Ogłoszono go {ogloszenie:%d.%m.%Y}."
+    cytat = f"„{koncowy['cytat']}”"
+    zmiany = await _zmiany_przepisu_koncowego(c, meta, koncowy["artykul"], wejscie) if koncowy["artykul"] else []
+    if zmiany:
+        return (f"{wstep}ale przepis o wejściu w życie mógł zostać zmieniony wcześniej ({', '.join(zmiany[:5])}"
+                f"{' i inne' if len(zmiany) > 5 else ''}). Sprawdź te zmiany. Brzmienie pierwotne: {cytat}")
     struktura = _struktura(tekst, art) if "<" in tekst else None
     rozdzial = ((struktura or {}).get("chpt") or "").replace(" ", "")
-    wyjatki = koncowy[_ZDANIE_WEJSCIA.search(koncowy).end():]
-    if _wymienia(wyjatki, art) or (rozdzial and re.search(rf'(?i)rozdzia\w*\s+{re.escape(rozdzial)}(?![\d\w])', wyjatki)):
-        ocena = f"ale przepis końcowy przewiduje osobny termin dla {ref}. Ustal go z tego przepisu:"
-    elif (re.search(r'(?i)wyjątk', wyjatki) and not wsteczna and not koncowy.endswith("…")
-          and not re.search(r'(?i)\b(?:rozdzia|dzia[łl]|oddzia|tytu|ksi[ęe]g|częś)', wyjatki)):
-        return (f"{odmowa} Przepis końcowy przewiduje inne terminy dla niektórych przepisów, ale nie rozpoznano wśród "
-                f"nich {ref}: „{koncowy}”")
-    else:
-        ocena = f"ale przepisy o wejściu w życie przewidują też inne terminy i nie rozstrzygam, czy dotyczą {ref}. Sprawdź:"
-    return f"{wstep}{ocena} „{koncowy}”"
+    if _wymienia(koncowy["terminy"], art):
+        return f"{wstep}ale przepis o wejściu w życie wymienia {ref}. Ustal termin z tego przepisu: {cytat}"
+    if rozdzial and re.search(rf'(?i)rozdzia\w*\s+{re.escape(rozdzial)}(?![\d\w])', koncowy["terminy"]):
+        return f"{wstep}ale przepis o wejściu w życie wymienia rozdział {rozdzial}, w którym jest {ref}. Ustal termin z tego przepisu: {cytat}"
+    if koncowy["pelny"] and koncowy["artykul"] and not koncowy["wsteczna"]:
+        return odmowa if "wyjątk" not in koncowy["terminy"] else f"{odmowa} Wyjątki nie wymieniają {ref}: {cytat}"
+    return f"{wstep}ale nie udało się ustalić, czy {ref} nie miał innego terminu. Sprawdź przepisy końcowe, w tym: {cytat}"
 
 
 async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:

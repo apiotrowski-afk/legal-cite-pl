@@ -158,30 +158,46 @@ for w in (None, "brak danych"):
     r, _ = pytaj(INNE, ma_pierwotny=False, wejscie=w)
     sprawdz(r.startswith("❌") and "daty wejścia ustawy w życie" in r, f"data wejścia ustawy w życie: {w!r} — odmowa")
 def przed_wejsciem(ustawa, **k):
-    return pytaj(INNE, wejscie="2011-01-01", ogloszenie="2009-06-01", ustawa=ustawa, **k)[0]
+    return pytaj(przed=0, wejscie="2011-01-01", ogloszenie="2009-06-01", ustawa=ustawa, **k)[0]
 
 
 W = "Art. 4. Treść. Art. 5. Treść. Art. 90. Ustawa wchodzi w życie z dniem 1 stycznia 2011 r."
-r = przed_wejsciem(W)
-sprawdz("jeszcze nie obowiązywała" in r and "nieustalone" not in r, "przed wejściem, jeden termin: odmowa")
-WYJ = W[:-1] + "., z wyjątkiem art. 3, 5 i 8, które wchodzą w życie z dniem ogłoszenia. 1) Niniejsza ustawa wdraża dyrektywę."
+WYJ = W + ", z wyjątkiem art. 3, 5 i 8, które wchodzą w życie z dniem ogłoszenia. 1) Niniejsza ustawa wdraża dyrektywę."
+INNY = WYJ.replace("art. 3, 5 i 8", "art. 3 i 8")
+NIE = "jeszcze nie obowiązywał"
 r = przed_wejsciem(WYJ)
-sprawdz("nieustalone" in r and "osobny termin dla art. 5" in r and "nie obowiązywała" not in r and "z dniem ogłoszenia.”" in r and "Niniejsza" not in r,
+sprawdz("nieustalone" in r and "wymienia art. 5" in r and NIE not in r and "z dniem ogłoszenia.”" in r and "Niniejsza" not in r,
         "przed wejściem, artykuł w wyjątku: nieustalone z cytatem przepisu końcowego")
-r = przed_wejsciem(WYJ.replace("art. 3, 5 i 8", "art. 3 i 8"))
-sprawdz("jeszcze nie obowiązywała" in r and "nie rozpoznano wśród nich art. 5" in r, "wyjątek dla innych artykułów: odmowa z cytatem")
-r = przed_wejsciem(WYJ.replace("art. 3, 5 i 8", "rozdziału 2"))
-sprawdz("nieustalone" in r and "nie rozstrzygam" in r, "wyjątek dla rozdziału, położenie artykułu nieznane: nieustalone")
-r = przed_wejsciem(W + " 2. Przepis art. 5 wchodzi w życie z dniem ogłoszenia.")
-sprawdz("nieustalone" in r, "osobne zdanie o wcześniejszym terminie: nieustalone")
-r = przed_wejsciem(WYJ, dzien="2009-01-01")
-sprawdz("jeszcze nie obowiązywała" in r and "nieustalone" not in r, "dzień sprzed ogłoszenia: odmowa")
-r = przed_wejsciem(WYJ.replace("z dniem ogłoszenia.", "z dniem ogłoszenia z mocą od dnia 1 grudnia 2008 r."), dzien="2009-01-01")
-sprawdz("nieustalone" in r, "dzień sprzed ogłoszenia, ale moc wsteczna: nieustalone")
-sprawdz("nieustalone" in przed_wejsciem(None), "tekstu ustawy nie odczytano: nieustalone")
-sprawdz("Data pochodzi z ELI" in przed_wejsciem("Art. 5. Treść."), "brak przepisu końcowego (kodeks): odmowa z zastrzeżeniem")
-r, _ = pytaj(INNE, ma_pierwotny=False, wejscie="2011-01-01", ustawa=W)
-sprawdz(r.startswith("❌") and "jeszcze nie obowiązywała" in r, "dzień sprzed wejścia ustawy w życie — odmowa")
+r = przed_wejsciem(INNY)
+sprawdz(NIE in r and "Wyjątki nie wymieniają art. 5" in r and "nieustalone" not in r, "wyjątek dla innych artykułów: odmowa z cytatem")
+KON = "Art. 90. Ustawa wchodzi w życie "
+for opis, tekst, dzien, odmowa in (
+        ("jeden termin", W, "2010-06-01", True),
+        ("rozporządzenie, jeden termin", W.replace("Ustawa", "Rozporządzenie"), "2010-06-01", True),
+        ("termin słownie", KON + "po upływie sześciu miesięcy od dnia ogłoszenia.", "2010-06-01", True),
+        ("wyjątek dla rozdziału, położenie artykułu nieznane", WYJ.replace("art. 3, 5 i 8", "rozdziału 2"), "2010-06-01", False),
+        ("wyjątek „od art. 3 do art. 8”", WYJ.replace("art. 3, 5 i 8", "przepisów od art. 3 do art. 8"), "2010-06-01", False),
+        ("wyjątek opisowy", WYJ.replace("art. 3, 5 i 8", "przepisów dotyczących rejestru"), "2010-06-01", False),
+        ("wyjątek opisowy obok artykułu", WYJ.replace("art. 3, 5 i 8", "art. 3 i przepisów o rejestrze"), "2010-06-01", False),
+        ("osobne zdanie o wcześniejszym terminie", W + " 2. Przepis art. 5 wchodzi w życie z dniem ogłoszenia.", "2010-06-01", False),
+        ("osobne zdanie obok wyjątku dla innego artykułu", INNY + " Przepis art. 5 wchodzi w życie z dniem ogłoszenia.", "2010-06-01", False),
+        ("termin w osobnej ustawie", KON + "w terminie określonym w ustawie - Przepisy wprowadzające.", "2010-06-01", False),
+        ("brak przepisu końcowego (kodeks)", "Art. 5. Treść.", "2010-06-01", False),
+        ("tekstu nie odczytano", None, "2010-06-01", False),
+        ("tekstu nie odczytano, dzień sprzed ogłoszenia", None, "2009-01-01", False),
+        ("dzień sprzed ogłoszenia", WYJ, "2009-01-01", True),
+        ("dzień sprzed ogłoszenia, moc wsteczna", WYJ.replace("z dniem ogłoszenia.", "z dniem ogłoszenia z mocą od dnia 1 grudnia 2008 r."), "2009-01-01", False),
+        ("dzień sprzed ogłoszenia, moc wsteczna w drugim zdaniu", W + " Przepis art. 5 stosuje się z mocą od dnia 1 grudnia 2008 r.", "2009-01-01", False),
+        ("dzień sprzed ogłoszenia, moc wsteczna za limitem cytatu", W[:-1] + ", z wyjątkiem " + "art. 3 pkt 1, " * 120 + "które wchodzą w życie z mocą od dnia 1 grudnia 2008 r.", "2009-01-01", False)):
+    r = przed_wejsciem(tekst, dzien=dzien)
+    sprawdz((NIE in r) == odmowa and ("nieustalone" in r) != odmowa and r.startswith("❌"), f"przed wejściem, {opis}: {'odmowa' if odmowa else 'nieustalone'}")
+# przepis końcowy bywa zmieniany, zanim ustawa zacznie obowiązywać (art. 93 ustawy o dowodach osobistych)
+for tresc, odmowa in (("art. 90 otrzymuje brzmienie: „Art. 90. Ustawa wchodzi w życie z dniem 1 marca 2011 r.”", False),
+                      ("w art. 77 uchyla się § 2.", True), (None, False)):
+    r, _ = pytaj([("2010-03-01", tresc)], przed=0, dzien="2010-06-01", wejscie="2011-01-01", ogloszenie="2009-06-01", ustawa=W)
+    sprawdz((NIE in r) == odmowa and ("mógł zostać zmieniony" in r) != odmowa, f"zmiana sprzed wejścia w życie: {(tresc or 'nieodczytana')[:30]!r}")
+r, _ = pytaj([], przed=0, ma_pierwotny=False, wejscie="2011-01-01", ustawa=W)
+sprawdz(r.startswith("❌") and NIE in r, "dzień sprzed wejścia ustawy w życie — odmowa")
 for n, ok in ((40, True), (41, False)):
     r, cz = pytaj([("2011-05-01", "w art. 77 uchyla się § 2.")] * n)
     sprawdz((USTALONE in r) == ok and bool(cz) == ok, f"{n} nowelizacji po dniu: {'czytane' if ok else 'za dużo, nieustalone'}")

@@ -70,7 +70,7 @@ PRZYPADKI = [
     ("art. 154 § 1 KSH", "2020-01-01", ["5000 złotych", "to samo brzmienie"], ["50 000"], ("nieustalone",)),
     ("art. 148 § 1 KK", "2022-01-01", ["od lat 8"], ["od lat 10"], USTAL),
     ("art. 148 § 1 KK", "2024-01-01", ["od lat 10"], ["od lat 8"], USTAL),
-    ("art. 27 u.p.k.", "2014-06-01", ["jeszcze nie obowiązywała"], [], None),
+    ("art. 27 u.p.k.", "2014-06-01", ["jeszcze nie obowiązywał"], [], None),
     ("art. 14 u.ś.u.d.e.", "2026-11-20", ["Dz.U. 2026 poz. 1296", "06.11.2026", "nie obowiązuje"], [],
      ("ustalone_uchylony",)),
     ("art. 15 u.ś.u.d.e.", "2026-12-01", ["UCHYLA art. 15"], [], ("ustalone_uchylony",)),
