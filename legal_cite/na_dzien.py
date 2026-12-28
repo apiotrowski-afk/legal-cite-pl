@@ -601,7 +601,79 @@ async def _tekst_nowelizacji(c: httpx.AsyncClient, ident: str) -> str | None:
         if r.status_code != 200 or not r.content.startswith(b"%PDF"):
             return None
         pdf.write_bytes(r.content)
-    return await asyncio.to_thread(pdf_tj._warstwa, pdf, pdf.with_suffix(".txt"))
+    return await asyncio.to_thread(_warstwa_z_indeksami, pdf)
+
+
+_FRAGMENT_XML = re.compile(r'<text top="(-?\d+)" left="(-?\d+)" width="(-?\d+)" height="(-?\d+)" font="\d+">(.*?)</text>', re.S)
+_MAKS_ODSTEP = 3    # px między numerem a indeksem w układzie pdftohtml
+
+
+def _warstwa_z_indeksami(pdf) -> str | None:
+    """Warstwa tekstowa PDF z indeksami górnymi. pdftotext skleja „art. 22¹” w „art. 221”, czyli w numer innego
+    artykułu (Dz.U. 2025 poz. 807, art. 22¹ k.p.); wielkość czcionki podaje pdftohtml z tego samego pakietu."""
+    from legal_cite import pdf_tj
+    tekst = pdf_tj._warstwa(pdf, pdf.with_suffix(".txt"))
+    if tekst is None:
+        return None
+    try:
+        xml = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", "-enc", "UTF-8", str(pdf)], check=True, timeout=120,
+                             capture_output=True).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("indeksy pdf %s blad=%s", pdf.name, type(e).__name__)
+        return None         # bez indeksów „nie wymienia art. 22¹” byłoby zgadywaniem: lepiej „treści nie sprawdzono”
+    return _wstaw_indeksy(tekst, xml)
+
+
+def _wstaw_indeksy(tekst: str, xml: str) -> str:
+    """„221” → „22¹” tam, gdzie w układzie strony „1” jest mniejsze i stoi tuż za „22”. Gdy ten sam ciąg jest w
+    dokumencie także zwykłym numerem, rozstrzyga otoczenie (najbliższe litery i cyfry); niejednoznaczne zostaje bez zmian."""
+    czesci: list[str] = []
+    zlepki: set[str] = set()
+    poprz = None                # (góra, prawa krawędź, wysokość, tekst) fragmentu przed indeksem
+    for m in _FRAGMENT_XML.finditer(xml):
+        gora, lewa, szer, wys = map(int, m.groups()[:4])
+        t = _html.unescape(re.sub(r'<[^>]+>', '', m.group(5)))
+        baza = re.search(r'(?<![\w.,])\d+[a-z]{0,3}$', poprz[3]) if poprz else None
+        indeks = t.strip().translate(_NA_INDEKS)
+        if (baza and wys < 0.8 * poprz[2] and abs(lewa - poprz[1]) <= _MAKS_ODSTEP
+                and poprz[0] - 0.4 * poprz[2] <= gora <= poprz[0] + 0.3 * poprz[2]
+                and re.fullmatch(r'\d{0,3}[a-z]{0,3}', t.strip()) and t.strip() and not any(x.isascii() for x in indeks)):
+            czesci.append(indeks + (" " if t[-1].isspace() else ""))
+            zlepki.add(baza.group() + t.strip())
+        else:
+            czesci.append(("" if poprz and abs(lewa - poprz[1]) <= _MAKS_ODSTEP and abs(gora - poprz[0]) < poprz[2] else "\n") + t)
+        poprz = (gora, lewa + szer, wys, t)
+    uklad = "".join(czesci)
+    for zlepek in sorted(zlepki, key=len, reverse=True):
+        # wszystkie podziały zlepka na numer i indeks obok zapisu zwykłego: „221”, „22¹”, „2²¹”
+        formy = [zlepek] + [zlepek[:i] + zlepek[i:].translate(_NA_INDEKS) for i in range(1, len(zlepek))]
+        granice = rf'(?<![\w{_SUP}])(?:{{}})(?![\w{_SUP}])'
+        wzor = re.compile(granice.format("|".join(map(re.escape, formy))))
+        zwykly = re.compile(granice.format(re.escape(zlepek)))
+        znane = {m.group() for m in wzor.finditer(uklad)}
+        if len(znane) == 1:
+            tekst = zwykly.sub(znane.pop(), tekst)
+            continue
+        otoczenia: dict[tuple[str, str], set[str]] = {}
+        for m in wzor.finditer(uklad):
+            for klucz in _otoczenie(uklad, m):
+                otoczenia.setdefault(klucz, set()).add(m.group())
+
+        def forma(m: re.Match, tekst=tekst) -> str:
+            for klucz in _otoczenie(tekst, m):      # od pełnego otoczenia do samej prawej albo lewej strony
+                if len(formy_tu := otoczenia.get(klucz, ())) == 1:
+                    return next(iter(formy_tu))
+            return m.group()
+        tekst = zwykly.sub(forma, tekst)
+    return tekst
+
+
+def _otoczenie(tekst: str, m: re.Match) -> list[tuple[str, str]]:
+    """Klucze otoczenia numeru: litery i cyfry przed nim i za nim, bez odstępów, łamania wierszy i indeksów."""
+    def gole(t: str) -> str:
+        return re.sub(r'[\W_]+', '', t.translate(_SUP_NA_ZWYKLE)).lower()
+    przed, za = gole(tekst[max(0, m.start() - 60):m.start()])[-14:], gole(tekst[m.end():m.end() + 60])[:14]
+    return [(przed, za), (przed, "|"), ("|", za)]
 
 
 _RE_POLA_NOWEL = re.compile(r'nowelizacje_po_tj=([^;\s]+); nowelizacje_oczekujace=([^;\s]+)')
