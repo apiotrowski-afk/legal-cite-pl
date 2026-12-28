@@ -46,8 +46,8 @@ PRZYPADKI = [
     ("art. 385⁵ KC", "2023-06-30", ["działalnością gospodarczą"], [], ("nieustalone",) + USTAL[len(POTW):]),
     # masowy test (2026-11-10): wady HTML starszych t.j. — nagłówki, przypisy, „l”/„1” w numerze
     # to samo brzmienie w t.j. 2014 i 2016, ale nowelizacje po obu stronach dnia nieprzeczytane:
-    # A → B → A niewykluczone, więc „nieustalone” z oboma brzmieniami (przegląd Astry, 6.12.2026)
-    ("art. 15 KPC", "2015-05-25", ["stał się właściwy", "to samo brzmienie"], ["Rozdział 1"], ("nieustalone",)),
+    # A → B → A: potwierdzone tylko, gdy przeczytane nowelizacje po jednej stronie dnia nie zmieniają artykułu
+    ("art. 15 KPC", "2015-05-25", ["stał się właściwy"], ["Rozdział 1"], ("potwierdzone_identyczne_w_kolejnym_tj", "nieustalone")),
     ("art. 316 DU/1997/553", "2017-03-03", ["zniszczeniem przedmiotu"], ["WOJSKOWA"], POTW),
     ("art. 430 KC", "2021-01-01", ["powierzonej jej czynności"], ["1638"], POTW),
     ("art. 516 DU/2000/1037", "2015-01-01", ["sądu rejestrowego"], ["2001/24"], POTW),

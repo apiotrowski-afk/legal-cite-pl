@@ -61,7 +61,7 @@ async def verify_article(citation: str, na_dzien: str | None = None) -> str:
     skonsolidowana obowiązująca w tym dniu (także akt już uchylony). Akty PL —
     z tekstu jednolitego sprzed tego dnia i kolejnego, z wykazem nowelizacji;
     „Ustalenie:” mówi, czy brzmienie jest potwierdzone, ustalone z treści
-    nowelizacji, czy nieustalone (wtedy oba brzmienia). Także data przyszła."""
+    nowelizacji, czy nieustalone (wtedy dostępne brzmienia). Także data przyszła."""
     try:
         if na_dzien:
             from legal_cite import na_dzien as nd

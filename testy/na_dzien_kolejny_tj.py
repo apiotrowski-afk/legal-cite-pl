@@ -55,7 +55,7 @@ def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien
         if "Trybunał" in (akty[ident] or ""):
             return akty[ident]
         return f"{WSTEP}{akty[ident]} {'' if 'Ustawa wchodzi' in akty[ident] else KONIEC}" if akty.get(ident) else None
-    nd._segmenty.clear(); nd._html_tj.clear()
+    nd._segmenty.clear(); nd._html_tj.clear(); nd._bez_odroczen.clear()
     stare = nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji
     nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji = _teksty, _artykul, _meta, _tekst
     try:
@@ -92,6 +92,21 @@ for data, tresc, ok, opis in (("2009-06-01", "w art. 5 uchyla się zdanie drugie
     for k in ({}, {"ma_pierwotny": False}):
         r, _ = pytaj(INNE + [(data, tresc)], **k)
         sprawdz((USTALONE in r) == ok and ("ustalenie=nieustalone" in r) != ok, f"{opis}{', bez tekstu sprzed dnia' if k else ''}")
+CALE = "art. 5 otrzymuje brzmienie: „Art. 5. Brzmienie z kolejnego tekstu.”; "
+r, _ = pytaj(INNE + [("2009-06-01", CALE + ODROCZ)], ma_pierwotny=False)
+sprawdz("ustalenie=nieustalone" in r, "całe nowe brzmienie z odroczonym terminem, bez tekstu sprzed dnia: nieustalone")
+r, _ = pytaj(INNE + [("2009-06-01", CALE)], ma_pierwotny=False)
+sprawdz("ustalenie=nieustalone" not in r and NOWY in r, "całe nowe brzmienie, ustawa jednego dnia: brzmienie z kolejnego t.j.")
+r, _ = pytaj(INNE + [("2009-06-01", "w art. 77 uchyla się § 2. Art. 2. W ustawie z dnia 5 maja 2008 r. o zmianie ustawy - Kodeks cywilny "
+                      "art. 1 otrzymuje brzmienie: „Art. 1. W ustawie z dnia 23 kwietnia 1964 r. - Kodeks cywilny (Dz. U. Nr 16, poz. 93) w art. 5 uchyla się § 2.” ")])
+sprawdz(USTALONE not in r, "zmiana innej nowelizacji: jej termin nieznany, bez ustalenia")
+r, _ = pytaj(INNE + [("2009-06-01", "Trybunał Konstytucyjny orzeka: ustawa z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodna z art. 2 Konstytucji.")])
+sprawdz("ustalenie=nieustalone" in r, "wyrok TK o całej ustawie: nieustalone")
+for t, ok in (("Art. 9. Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia.", True), ("Art. 9. Ustawa wchodzi w życie z dniem 1 lipca 2009 r.", True),
+              ("Art. 9. Ustawa wchodzi w życie", False), ("Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia, z zastrzeżeniem art. 8.", False),
+              ("Art. 8. Przepis art. 1 pkt 1 wchodzi w życie z dniem 1 stycznia 2011 r. Art. 9. Ustawa wchodzi w życie z dniem 1 lipca 2009 r.", False),
+              (ODROCZ, False), ("", False)):
+    sprawdz(nd._jeden_termin(t) == ok, f"jeden termin = {ok}: {t[:90]!r}")
 TK = "Trybunał Konstytucyjny orzeka: art. {} ustawy z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodny z art. 2 Konstytucji."
 for data in ("2009-06-01", "2012-06-01"):
     for nr, ok in (("442 § 1", True), ("5 zdanie drugie", False)):
