@@ -113,8 +113,11 @@ for t, ok in (("Art. 9. Ustawa wchodzi w życie po upływie 14 dni od dnia ogło
               ("Ustawa wchodzi w życie z dniem 1 czerwca 2009 r., z wyjątkiem art. 1 pkt 1 — z dniem 1 stycznia 2011 r.", False),
               ("Ustawa wchodzi w życie z dniem 1 czerwca 2009 r. z mocą od dnia 1 stycznia 2009 r.", False),
               ("Art. 1 pkt 1 wchodzi w życie z dniem 1 stycznia 2011 r. " + "Przepis. " * 300 + "Ustawa wchodzi w życie z dniem 1 czerwca 2009 r.", False),
+              ("Ustawa wchodzi w życie z dniem 1 czerwca 2009 r. Przepis art. 1 pkt 1 wejdzie w życie z dniem 1 stycznia 2011 r.", False),
               (ODROCZ, False), ("", False)):
     sprawdz(nd._jeden_termin(t) == ok, f"jeden termin = {ok}: {t[:90]!r}")
+r, _ = pytaj([("2009-06-01", "w art. 77 uchyla się § 2."), ("2012-03-01", "w art. 78 uchyla się § 2.")], przed=0, pierwotny=("ok", STARY))
+sprawdz("ustalenie=nieustalone" in r, "różne brzmienia, komplet nowelizacji i żadna nie dotyka artykułu: nieustalone")
 TK = "Trybunał Konstytucyjny orzeka: art. {} ustawy z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodny z art. 2 Konstytucji."
 for data in ("2009-06-01", "2012-06-01"):
     for nr, ok in (("442 § 1", True), ("5 zdanie drugie", False)):

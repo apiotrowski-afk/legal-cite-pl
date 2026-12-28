@@ -794,7 +794,7 @@ def _jeden_termin(tekst: str) -> bool:
         return False
     reszta = czysty[:m.start()] + " " + czysty[m.end():]
     # „… 2009 r., z wyjątkiem …”, „… 2009 r. z mocą od …”: kropka skrótu nie kończy zdania
-    return not re.match(r'\s*[^\sA-ZĄĆĘŁŃÓŚŹŻ„”"\d(\[*]', czysty[m.end():]) and not re.search(r'(?i)\bwchodz\w+ w życie', reszta)
+    return not re.match(r'\s*[^\sA-ZĄĆĘŁŃÓŚŹŻ„”"\d(\[*]', czysty[m.end():]) and not re.search(r'(?i)\b(?:wchodz|wejd|wesz)\w+ w życie', reszta)
 
 
 def _zakres_wyroku(tekst: str, data_ustawy: str) -> str:
@@ -1221,7 +1221,10 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     # Żadna przeczytana nowelizacja po dniu nie dotyka artykułu, a niedawne albo go nie dotykają, albo weszły w życie
     # w całości przed dniem (bez odroczonych przepisów): o brzmieniu wnioskujemy z kolejnego tekstu (art. 385¹ k.c.
     # na 1.01.2010 — t.j. w ELI są dopiero z Dz.U. 2014).
-    if (nast and stan_n == "ok" and (po_dniu or baza is None) and not any(_dotyka(p) for p in po_dniu)
+    # inne brzmienie niż w poprzednim tekście przy komplecie przeczytanych nowelizacji, z których żadna nie dotyka
+    # artykułu, znaczy, że zmiany nie rozpoznano: wtedy nie wiadomo, po której stronie dnia nastąpiła
+    if (nast and stan_n == "ok" and (baza is None or niepelne or any(_dotyka(p) for p in do_dnia))
+            and (po_dniu or baza is None) and not any(_dotyka(p) for p in po_dniu)
             and not any(_dotyka(p) and not p["jeden_termin"] for p in niedawne)
             and not any(_dotyka(p) and p["przeczytana"] and not p["jeden_termin"] for p in do_dnia)):
         return wynik(f"ustalone z treści nowelizacji (nie potwierdzone) — kolejny tekst to {_zrodlo(nast)}, a w żadnej "
