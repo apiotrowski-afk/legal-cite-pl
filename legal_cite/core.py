@@ -521,7 +521,7 @@ def _zapomnij_jednostki(key: str) -> None:
     """Usuwa artykuły aktu i wszystko, co zapisano przy ich wyborze (uwagi, daty, numery, poprawki)."""
     _jedn_cache.pop(key, None)
     _jedn_dzien.pop(key, None)
-    for slownik in (_uwagi_jedn, _przyszle_jedn, _zlepki, _przed_poprawka):
+    for slownik in (_uwagi_jedn, _przyszle_jedn, _zlepki, _przed_poprawka, _odnosniki_jedn, _wybrane_jedn):
         for k in [k for k in slownik if k[0] == key]:
             del slownik[k]
 
@@ -1106,6 +1106,28 @@ def _odnosniki(key: str, raw_html: str) -> dict[str, str]:
     return mapa
 
 
+_MAKS_PRZYPIS_TK = 900
+
+
+def _uwaga_tk(numery: list[str], mapa: dict[str, str]) -> str:
+    """Przypisy t.j. o utracie mocy albo niezgodności z Konstytucją (wyrok TK), dosłownie; "" bez takich przypisów.
+    Odnośniki wycinamy z treści artykułu, a z nimi znikała informacja, że przepis nie obowiązuje w części (#16)."""
+    uwagi = []
+    for nr in dict.fromkeys(numery):
+        tresc = (mapa.get(nr) or "").strip()
+        # „Ustawa utraciła moc…” to przypis do innego aktu, przywołanego w artykule
+        if not re.search(r'(?i)utraci\w* moc|za niezgodn\w+ z Konstytucj|^Z dniem\b', tresc) \
+                or not re.search(r'Trybuna', tresc) or re.match(r'(?i)(?:ustawa|rozporządzenie|dekret)\b', tresc):
+            continue
+        odesl = re.search(r'o którym mowa w odnośniku (\d+)', tresc)
+        if len(tresc) > _MAKS_PRZYPIS_TK:
+            tresc = tresc[:_MAKS_PRZYPIS_TK].rstrip() + " …"
+        pelny = (mapa.get(odesl.group(1)) or "") if odesl else ""
+        uwagi.append(f"\n\n⚠ UTRATA MOCY albo niezgodność z Konstytucją — przypis {nr.split('_')[0]} tekstu jednolitego przy tym artykule albo jego jednostce: „{tresc}”"
+                     + (f" Odnośnik {odesl.group(1)}: „{pelny[:_MAKS_PRZYPIS_TK]}”" if pelny else ""))
+    return "".join(uwagi)
+
+
 # Odnośnik przy ZDANIU, nie przy jednostce: „Zdanie pierwsze w tym brzmieniu obowiązuje
 # do wejścia w życie zmiany, o której mowa w odnośniku 6.” — t.j. drukuje wtedy oba
 # brzmienia zdania jedno po drugim w tym samym paragrafie (art. 505 k.p.k., Dz.U. 2026
@@ -1246,6 +1268,8 @@ _przyszle_jedn: dict[tuple, tuple] = {}
 # (klucz aktu, numer artykułu, które wystąpienie) → uwagi o wyborze brzmienia
 # podjednostek; wartość NIEJEDNOZNACZNE = nie da się ustalić, które obowiązuje
 _uwagi_jedn: dict[tuple, list[str]] = {}
+_odnosniki_jedn: dict[tuple, list[str]] = {}    # numery przypisów w podanym brzmieniu artykułu
+_wybrane_jedn: dict[tuple, int] = {}            # które z wydrukowanych brzmień podano
 NIEJEDNOZNACZNE = "NIEJEDNOZNACZNE"
 _POWTORZONY = "Liczba ustępów o tym samym numerze"
 
@@ -1452,6 +1476,7 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
         ktore = sum(1 for n, *_ in out if n == num)
         if uwagi:
             _uwagi_jedn[(key, num, ktore)] = uwagi
+        _odnosniki_jedn[(key, num, ktore)] = _SUP_NR_RE.findall(fragment)
         if przyszle:
             _przyszle_jedn[(key, num, ktore)] = przyszle
         # nagłówek innego artykułu wklejony w treść tej jednostki (za jej własnym <h3>),
@@ -1617,6 +1642,7 @@ def extract_pl_article_html(key: str, raw_html: str, art: str,
         raise Niejednoznaczne(f"art. {klucz}: liczba wydrukowanych brzmień {len(trafienia)}, przy co "
                               "najmniej jednym nieczytelna data wejścia w życie")
     tekst, data_wyboru = trafienia[wybor]
+    _wybrane_jedn[(key, klucz)] = wybor
     przyszle = _przyszle_jedn.get((key, klucz, wybor))
     if przyszle:
         raise JeszczeNieObowiazuje(*przyszle)
@@ -1742,14 +1768,17 @@ def _podstawa_tekstu(info: dict, podstawa: dict | None = None) -> str:
     return f"\n({'tekst ogłoszony' if ogloszony else 'tekst jednolity'} {ident}{f' z {data}' if data else ''})\nAktualność: {aktualnosc}"
 
 
-def _dla_modelu_html(info: dict, podstawa: dict | None = None) -> str:
+_POLE_UTRATY = "utrata_mocy_tk=sprawdz_przypis; "
+
+
+def _dla_modelu_html(info: dict, podstawa: dict | None = None, utrata: bool = False) -> str:
     """Linia [dla modelu] dla ścieżki, w której najnowszy t.j. jest w HTML."""
     zr = _zrodlo.get(_klucz_pl(info))
     if not zr or len(zr) != 3:
         return ""
     ident, data, zmieniajace = zr
     _, kod, pola = _aktualnosc_pl(zmieniajace, data, podstawa)
-    return (f"\n\n[dla modelu] zrodlo=urzedowy_html; aktualnosc={kod}{pola}; "
+    return (f"\n\n[dla modelu] zrodlo=urzedowy_html; aktualnosc={kod}{pola}; {_POLE_UTRATY if utrata else ''}"
             f"cytuj_jako=„{'' if _to_oryginal(info, ident) else 'tekst urzędowy, '}{_nazwa_tekstu(info, ident)}”; nie_nazywaj_tekstem_urzedowym=nie_dotyczy")
 
 
@@ -1893,8 +1922,12 @@ async def _odpowiedz_pl(info: dict, art: str, ustep: str | None, ref: str) -> st
             return (f"❌ {ref} nie znaleziony w {info['name']}. Sprawdź numer artykułu."
                     f"{'' if ustep else _wskazowka_indeksu(art)}")
         podstawa = _podstawa_tekstu(info, najnowszy.get("podstawa"))
+        klucz = _kanon_art(art)
+        utrata = _uwaga_tk(_odnosniki_jedn.get((key, klucz, _wybrane_jedn.get((key, klucz), 0)), []),
+                           _odnosniki(key, raw)) if raw and klucz else ""
         return (f"📜 **{info['name']}**, {ref}\n(źródło: api.sejm.gov.pl, tekst urzędowy HTML)"
-                f"{podstawa}\n\n{result}{_dla_modelu_html(info, najnowszy.get('podstawa'))}")
+                f"{podstawa}\n\n{result}{utrata}"
+                + _dla_modelu_html(info, najnowszy.get("podstawa"), bool(utrata)))
     return await _odpowiedz_pdf(info, tj, art, ustep, ref)
 
 
@@ -2076,6 +2109,7 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
                                                      _to_oryginal(info, ident))
 
     uwagi = "".join("\n\n" + u for u in jedn.uwagi)
+    utrata = _uwaga_tk(jedn.odnosniki, od.przypisy)     # przypisy najnowszego t.j., także przy słowach z HTML
     if rel == "identyczny":
         uwagi = uwaga_odstepu + uwagi
         if przeniesiona:
@@ -2099,9 +2133,9 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
              if przeniesiona else
              f"nieurzędowy odczyt {adres} (PDF), nie tekst urzędowy")
     return (f"{znacznik} **{info['name']}**, {ref}\n{naglowek}\n"
-            f"Aktualność: {aktualnosc}\n\n{tekst}{uwagi}\n\n"
+            f"Aktualność: {aktualnosc}\n\n{tekst}{uwagi}{utrata}\n\n"
             f"[dla modelu] zrodlo={zrodlo}; wiernosc={wiernosc}; aktualnosc={akt_kod}"
-            f"{pola_nowel}; "
+            f"{pola_nowel}; {_POLE_UTRATY if utrata else ''}"
             + ("pisownia=inna_w_najnowszym_tj; " if pisownia else
                "pisownia=z_najnowszego_tj; " if przeniesiona else "")
             + f"cytuj_jako=„{cytuj}”; nie_nazywaj_tekstem_urzedowym="
