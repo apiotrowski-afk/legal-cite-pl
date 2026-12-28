@@ -586,7 +586,7 @@ def przepisy_zmieniajace(segment: str, art: str) -> list[str]:
 
 async def _tekst_nowelizacji(c: httpx.AsyncClient, ident: str) -> str | None:
     """Treść nowelizacji: HTML, a gdy API daje tylko PDF (Dz.U. od 2025 r.) —
-    warstwa tekstowa PDF przez pdftotext."""
+    warstwa tekstowa PDF przez pdftotext, z indeksami górnymi z układu strony (`_warstwa_z_indeksami`)."""
     m = await _meta(c, ident)
     if m.get("textHTML"):
         r = await c.get(f"{BASE}/{ident}/text.html")
@@ -624,25 +624,41 @@ def _warstwa_z_indeksami(pdf) -> str | None:
     return _wstaw_indeksy(tekst, xml)
 
 
-def _wstaw_indeksy(tekst: str, xml: str) -> str:
+def _wstaw_indeksy(tekst: str, xml: str) -> str | None:
     """„221” → „22¹” tam, gdzie w układzie strony „1” jest mniejsze i stoi tuż za „22”. Gdy ten sam ciąg jest w
-    dokumencie także zwykłym numerem, rozstrzyga otoczenie (najbliższe litery i cyfry); niejednoznaczne zostaje bez zmian."""
+    dokumencie także zwykłym numerem, rozstrzyga otoczenie (najbliższe litery i cyfry). None, gdy układu nie ma albo
+    numeru artykułu nie da się rozstrzygnąć: „nie wymienia” byłoby wtedy zgadywaniem."""
+    fragmenty = [(*map(int, m.groups()[:4]), _html.unescape(re.sub(r'<[^>]+>', '', m.group(5))))
+                 for m in _FRAGMENT_XML.finditer(xml)]
+    if not fragmenty:
+        return None
     czesci: list[str] = []
     zlepki: set[str] = set()
-    poprz = None                # (góra, prawa krawędź, wysokość, tekst) fragmentu przed indeksem
-    for m in _FRAGMENT_XML.finditer(xml):
-        gora, lewa, szer, wys = map(int, m.groups()[:4])
-        t = _html.unescape(re.sub(r'<[^>]+>', '', m.group(5)))
-        baza = re.search(r'(?<![\w.,])\d+[a-z]{0,3}$', poprz[3]) if poprz else None
-        indeks = t.strip().translate(_NA_INDEKS)
-        if (baza and wys < 0.8 * poprz[2] and abs(lewa - poprz[1]) <= _MAKS_ODSTEP
-                and poprz[0] - 0.4 * poprz[2] <= gora <= poprz[0] + 0.3 * poprz[2]
-                and re.fullmatch(r'\d{0,3}[a-z]{0,3}', t.strip()) and t.strip() and not any(x.isascii() for x in indeks)):
-            czesci.append(indeks + (" " if t[-1].isspace() else ""))
-            zlepki.add(baza.group() + t.strip())
-        else:
-            czesci.append(("" if poprz and abs(lewa - poprz[1]) <= _MAKS_ODSTEP and abs(gora - poprz[0]) < poprz[2] else "\n") + t)
-        poprz = (gora, lewa + szer, wys, t)
+    k = 0
+    while k < len(fragmenty):
+        gora, lewa, szer, wys, t = fragmenty[k]
+        poprz = fragmenty[k - 1] if k else None
+        obok = bool(poprz) and abs(lewa - poprz[1] - poprz[2]) <= _MAKS_ODSTEP and abs(gora - poprz[0]) < max(poprz[3], wys)
+        czesci.append(("" if obok else "\n") + t)
+        k += 1
+        # ciąg małych, podniesionych fragmentów tuż za numerem: indeks bywa rozbity („3” i „c” w osobnych czcionkach)
+        baza = re.search(r'(?<![\w.,])\d+[a-z]{0,3}$', t)
+        prawa, n, maly, wys_ind = lewa + szer, k, "", 0
+        while baza and n < len(fragmenty):
+            g2, l2, s2, w2, t2 = fragmenty[n]
+            if not (w2 < 0.8 * wys and abs(l2 - prawa) <= _MAKS_ODSTEP and gora - 0.4 * wys <= g2 <= gora + 0.3 * wys):
+                break
+            # za indeksem mała kropka, odstęp albo zwykły tekst o niższym wierszu niż numer („Art. 18³ᶜᵃ.”, „art. 22² w”)
+            if maly and (maly[-1].isspace() or w2 > 1.2 * wys_ind or not re.match(r'[\w)]', t2)):
+                break
+            wys_ind = wys_ind if maly else w2
+            maly, prawa, n = maly + t2, l2 + s2, n + 1
+        indeks = maly.strip()
+        # „1)” podniesione w całości to odsyłacz przypisu, także gdy nawias jest osobnym fragmentem
+        if indeks and re.fullmatch(r'\d{0,3}[a-z]{0,3}', indeks) and not any(x.isascii() for x in indeks.translate(_NA_INDEKS)):
+            czesci.append(maly.translate(_NA_INDEKS))
+            zlepki.add(baza.group() + indeks)
+            k = n
     uklad = "".join(czesci)
     for zlepek in sorted(zlepki, key=len, reverse=True):
         # wszystkie podziały zlepka na numer i indeks obok zapisu zwykłego: „221”, „22¹”, „2²¹”
@@ -650,22 +666,31 @@ def _wstaw_indeksy(tekst: str, xml: str) -> str:
         granice = rf'(?<![\w{_SUP}])(?:{{}})(?![\w{_SUP}])'
         wzor = re.compile(granice.format("|".join(map(re.escape, formy))))
         zwykly = re.compile(granice.format(re.escape(zlepek)))
-        znane = {m.group() for m in wzor.finditer(uklad)}
+        wystapienia = list(wzor.finditer(uklad))
+        znane = {m.group() for m in wystapienia}
         if len(znane) == 1:
             tekst = zwykly.sub(znane.pop(), tekst)
             continue
         otoczenia: dict[tuple[str, str], set[str]] = {}
-        for m in wzor.finditer(uklad):
+        for m in wystapienia:
             for klucz in _otoczenie(uklad, m):
                 otoczenia.setdefault(klucz, set()).add(m.group())
-
-        def forma(m: re.Match, tekst=tekst) -> str:
-            for klucz in _otoczenie(tekst, m):      # od pełnego otoczenia do samej prawej albo lewej strony
-                if len(formy_tu := otoczenia.get(klucz, ())) == 1:
-                    return next(iter(formy_tu))
-            return m.group()
-        tekst = zwykly.sub(forma, tekst)
+        kawalki, koniec = [], 0
+        for m in zwykly.finditer(tekst):
+            obie, lewo, prawo = (otoczenia.get(o, set()) for o in _otoczenie(tekst, m))
+            # pełne otoczenie; inaczej jedna strona, o ile druga jej nie przeczy
+            mozliwe = obie or (lewo & prawo if lewo and prawo else lewo or prawo)
+            if len(mozliwe) == 1:
+                kawalki += [tekst[koniec:m.start()], next(iter(mozliwe))]
+                koniec = m.end()
+            elif _PO_ARTYKULE.search(tekst[max(0, m.start() - 80):m.start()]):
+                return None
+        tekst = "".join(kawalki) + tekst[koniec:]
     return tekst
+
+
+# numer stoi po „art.”, także dalej w wyliczeniu albo zakresie („art. 5, 12a i …”)
+_PO_ARTYKULE = re.compile(rf'(?i)\bart\.\s*(?:\d+[a-z]*[{"¹²³⁴⁵⁶⁷⁸⁹⁰ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"}]*\s*(?:,|–|-|\bi\b|\boraz\b|\blub\b|\balbo\b)\s*)*$')
 
 
 def _otoczenie(tekst: str, m: re.Match) -> list[tuple[str, str]]:

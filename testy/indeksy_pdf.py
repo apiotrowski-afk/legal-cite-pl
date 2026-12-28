@@ -47,7 +47,21 @@ t = czyt("zmiana art. 221 i 5 m2 oraz pkt 1)", ["zmiana art. 221 i 5 m", "^2", "
 sprawdz(t == "zmiana art. 221 i 5 m2 oraz pkt 1)", f"zwykły numer, jednostka miary i przypis bez zmian: {t!r}")
 t = czyt("art. 22\n1 lipca", ["art. 22"], ["^1", " lipca"])
 sprawdz(t == "art. 22\n1 lipca", "mała cyfra w następnym wierszu to nie indeks")
-sprawdz(nd._wstaw_indeksy("art. 221", "") == "art. 221", "brak układu: tekst bez zmian")
+sprawdz(nd._wstaw_indeksy("art. 221", "") is None, "brak układu: treść niesprawdzona")
+t = czyt("po art. 183c dodaje się", ["po art. 18", "^3", "^c", " dodaje się"])
+sprawdz(t == "po art. 18³ᶜ dodaje się" and nd._wymienia(t, "18[3c]"), f"indeks rozbity na dwa fragmenty: {t!r}")
+t = czyt("„Art. 183ca. § 1.", ["„Art. 18", "^3ca", "^.", " § 1."])
+sprawdz(t == "„Art. 18³ᶜᵃ. § 1.", f"mała kropka za indeksem: {t!r}")
+t = czyt("w art. 221) dodaje się", ["w art. 22", "^1", "^)", " dodaje się"])
+sprawdz(t == "w art. 221) dodaje się", f"odsyłacz przypisu z osobnym nawiasem: {t!r}")
+t = czyt("po pkt 11 dodaje się pkt 12", ["po pkt 1", "^1", " dodaje się pkt 1", "^2"])
+sprawdz(t == "po pkt 1¹ dodaje się pkt 1²", f"punkt z indeksem: {t!r}")
+DWA = "zmiany: uchyla się art. 221 oraz dalsze jednostki."
+t = czyt(DWA + "\n" + DWA, ["zmiany: uchyla się art. 22", "^1", " oraz dalsze jednostki."], [DWA])
+sprawdz(t is None, "to samo otoczenie i dwa odczyty numeru artykułu: treść niesprawdzona")
+t = czyt("lewa strona zdania art. 221 prawa strona zdania", ["lewa strona zdania art. 22", "^1", " inne słowa po numerze"],
+         ["całkiem inny początek art. 221 prawa strona zdania"])
+sprawdz(t is None, "strony otoczenia sobie przeczą: treść niesprawdzona")
 
 print(f"\n{bledy} błędów" if bledy else "\nwszystko OK")
 sys.exit(1 if bledy else 0)
