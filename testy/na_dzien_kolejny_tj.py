@@ -14,6 +14,8 @@ D = dt.date
 DZIEN = "2010-01-01"
 NOWY, STARY = "Art. 5. Brzmienie z kolejnego tekstu.", "Art. 5. Brzmienie pierwotne."
 USTALONE = "ustalenie=ustalone_z_kolejnego_tj_i_nowelizacji"
+KONIEC = "Art. 9. Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia."
+ODROCZ = "Art. 9. Ustawa wchodzi w życie z dniem 1 czerwca 2009 r., z wyjątkiem art. 1 pkt 1, który wchodzi w życie z dniem 1 stycznia 2011 r."
 WSTEP = "Art. 1. W ustawie z dnia 23 kwietnia 1964 r. - Kodeks cywilny (Dz. U. Nr 16, poz. 93) wprowadza się następujące zmiany: "
 
 
@@ -23,7 +25,7 @@ def sprawdz(ok, opis: str) -> None:
     print("ok " if ok else "ZLE", opis)
 
 
-def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien=DZIEN, ma_pierwotny=True):
+def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien=DZIEN, ma_pierwotny=True, wejscie="1965-01-01"):
     """po: (data, treść zmiany albo None = nieodczytana); przed: liczba nowelizacji sprzed dnia (nieczytanych)."""
     akty, wykaz, czytane = {}, [], []
     for i in range(przed):
@@ -33,7 +35,7 @@ def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien
         wykaz.append({"id": ident, **({"date": data} if data else {})})
         akty[ident] = tresc
     meta = {"ELI": "DU/1964/93", "title": "Ustawa z dnia 23 kwietnia 1964 r. - Kodeks cywilny.",
-            "entryIntoForce": "1965-01-01", "references": {"Akty zmieniające": wykaz}}
+            "entryIntoForce": wejscie, "references": {"Akty zmieniające": wykaz}}
     wpis = lambda i, d, p: {"id": i, "data": d, "html": True, "pdf": False, "pierwotny": p, "meta": {}}
     teksty = ([wpis("DU/1964/93", D(1965, 1, 1), True)] if ma_pierwotny else []) + [wpis("DU/2014/121", D(2013, 12, 17), False)]
 
@@ -44,11 +46,15 @@ def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien
         return pierwotny if w["pierwotny"] else kolejny
 
     async def _meta(c, ident):
-        return {"ELI": ident, "announcementDate": f"{ident.split('/')[1]}-01-02", "promulgation": f"{ident.split('/')[1]}-01-20"}
+        tk = "Trybunał" in (akty.get(ident) or "")
+        return {"ELI": ident, "title": "Wyrok Trybunału Konstytucyjnego z dnia 1 września 2006 r." if tk else "Ustawa",
+                "announcementDate": f"{ident.split('/')[1]}-01-02", "promulgation": f"{ident.split('/')[1]}-01-20"}
 
     async def _tekst(c, ident):
         czytane.append(ident)
-        return WSTEP + akty[ident] if akty.get(ident) else None
+        if "Trybunał" in (akty[ident] or ""):
+            return akty[ident]
+        return f"{WSTEP}{akty[ident]} {'' if 'Ustawa wchodzi' in akty[ident] else KONIEC}" if akty.get(ident) else None
     nd._segmenty.clear(); nd._html_tj.clear()
     stare = nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji
     nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji = _teksty, _artykul, _meta, _tekst
@@ -64,7 +70,7 @@ for opis, k in (("artykułu nie ma w tekście pierwotnym", {}), ("tekst pierwotn
     r, cz = pytaj(INNE, **k)
     sprawdz(USTALONE in r and NOWY in r and "nie potwierdzone" in r and "(4)" in r, f"{opis}: brzmienie ustalone z kolejnego t.j.")
     sprawdz(sorted(cz) == sorted(f"DU/201{i}/{900 + i}" for i in range(4)) and "DU/1990" not in r and "1990 poz." not in r,
-            f"{opis}: czytane i wymienione tylko nowelizacje po dniu")
+            f"{opis}: stare nowelizacje nieczytane i niewymienione")
     for co, zla in (("zmiana artykułu po dniu", ("2012-03-01", "w art. 5 uchyla się zdanie drugie.")),
                     ("artykuł dodany po dniu", ("2012-03-01", "po art. 4 dodaje się art. 5 w brzmieniu: „Art. 5. Brzmienie z kolejnego tekstu.”")),
                     ("zmiana następnego dnia", ("2010-01-02", "art. 5 otrzymuje brzmienie: „Art. 5. Brzmienie z kolejnego tekstu.”")),
@@ -77,8 +83,28 @@ for opis, k in (("artykułu nie ma w tekście pierwotnym", {}), ("tekst pierwotn
 r, _ = pytaj(INNE + [("2014-06-01", None)])
 sprawdz("ustalenie=nieustalone" not in r and USTALONE in r, "nowelizacja ogłoszona i wchodząca w życie po kolejnym t.j. nie przeszkadza")
 r, _ = pytaj(INNE + [("2010-01-01", "w art. 5 uchyla się zdanie drugie.")])
-sprawdz(USTALONE in r, "zmiana w samym dniu już obowiązuje: brzmienie z kolejnego t.j.")
-for n, ok in ((30, True), (31, False)):
+sprawdz(USTALONE in r, "zmiana w samym dniu, cała ustawa jednego dnia: brzmienie z kolejnego t.j.")
+for data, tresc, ok, opis in (("2009-06-01", "w art. 5 uchyla się zdanie drugie. " + ODROCZ, False, "zmiana sprzed dnia z odroczonym przepisem"),
+                              ("2009-06-01", "w art. 5 uchyla się zdanie drugie.", True, "zmiana sprzed dnia, cała ustawa jednego dnia"),
+                              ("2009-06-01", "w art. 5 uchyla się zdanie drugie. Ustawa wchodzi w życie 1 czerwca 2009 r. Przepis art. 1 pkt 2 wchodzi w życie później.", False, "drugi termin w osobnym zdaniu"),
+                              ("2009-06-01", None, False, "nieodczytana nowelizacja sprzed pół roku"),
+                              ("2009-06-01", "w art. 77 uchyla się § 2.", True, "niedawna nowelizacja innego artykułu")):
+    for k in ({}, {"ma_pierwotny": False}):
+        r, _ = pytaj(INNE + [(data, tresc)], **k)
+        sprawdz((USTALONE in r) == ok and ("ustalenie=nieustalone" in r) != ok, f"{opis}{', bez tekstu sprzed dnia' if k else ''}")
+TK = "Trybunał Konstytucyjny orzeka: art. {} ustawy z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodny z art. 2 Konstytucji."
+for data in ("2009-06-01", "2012-06-01"):
+    for nr, ok in (("442 § 1", True), ("5 zdanie drugie", False)):
+        r, _ = pytaj(INNE + [(data, TK.format(nr))])
+        sprawdz((USTALONE in r) == ok and ("ustalenie=nieustalone" in r) != ok, f"wyrok TK z {data[:4]} o art. {nr}: {'nie dotyczy' if ok else 'nieustalone'}")
+r, _ = pytaj([], przed=0, ma_pierwotny=False)
+sprawdz(USTALONE in r and "=potwierdzone" not in r, "bez tekstu sprzed dnia i bez nowelizacji: ustalone, nie potwierdzone")
+for w in (None, "brak danych"):
+    r, _ = pytaj(INNE, ma_pierwotny=False, wejscie=w)
+    sprawdz(r.startswith("❌") and "daty wejścia ustawy w życie" in r, f"data wejścia ustawy w życie: {w!r} — odmowa")
+r, _ = pytaj(INNE, ma_pierwotny=False, wejscie="2011-01-01")
+sprawdz(r.startswith("❌") and "jeszcze nie obowiązywała" in r, "dzień sprzed wejścia ustawy w życie — odmowa")
+for n, ok in ((40, True), (41, False)):
     r, cz = pytaj([("2011-05-01", "w art. 77 uchyla się § 2.")] * n)
     sprawdz((USTALONE in r) == ok and bool(cz) == ok, f"{n} nowelizacji po dniu: {'czytane' if ok else 'za dużo, nieustalone'}")
 for stan in (("niejednoznaczne", "dwie daty"), ("nie_obowiazuje", None), ("brak", None), ("blad", "HTTP 503")):
