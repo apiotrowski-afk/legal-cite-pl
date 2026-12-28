@@ -1,0 +1,92 @@
+"""Dzień sprzed pierwszego tekstu jednolitego w ELI — bez sieci, na podmienionych tekstach i nowelizacjach.
+
+Art. 385¹ k.c. na 1.01.2010: teksty jednolite są w ELI od 2014 r., a tekst pierwotny z 1964 r. nie ma tego artykułu
+i bywa niedostępny (404). Brzmienie z kolejnego t.j. ustalamy, gdy żadna nowelizacja po tym dniu nie dotyka artykułu.
+
+    python testy/na_dzien_kolejny_tj.py
+"""
+import asyncio, datetime as dt, pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from legal_cite import na_dzien as nd
+
+bledy = 0
+D = dt.date
+DZIEN = "2010-01-01"
+NOWY, STARY = "Art. 5. Brzmienie z kolejnego tekstu.", "Art. 5. Brzmienie pierwotne."
+USTALONE = "ustalenie=ustalone_z_kolejnego_tj_i_nowelizacji"
+WSTEP = "Art. 1. W ustawie z dnia 23 kwietnia 1964 r. - Kodeks cywilny (Dz. U. Nr 16, poz. 93) wprowadza się następujące zmiany: "
+
+
+def sprawdz(ok, opis: str) -> None:
+    global bledy
+    bledy += not ok
+    print("ok " if ok else "ZLE", opis)
+
+
+def pytaj(po=(), przed=60, pierwotny=("brak", None), kolejny=("ok", NOWY), dzien=DZIEN, ma_pierwotny=True):
+    """po: (data, treść zmiany albo None = nieodczytana); przed: liczba nowelizacji sprzed dnia (nieczytanych)."""
+    akty, wykaz, czytane = {}, [], []
+    for i in range(przed):
+        wykaz.append({"id": f"DU/1990/{i + 1}", "date": "1990-06-01"})
+    for i, (data, tresc) in enumerate(po):
+        ident = f"DU/{(data or '2012')[:4]}/{900 + i}"
+        wykaz.append({"id": ident, **({"date": data} if data else {})})
+        akty[ident] = tresc
+    meta = {"ELI": "DU/1964/93", "title": "Ustawa z dnia 23 kwietnia 1964 r. - Kodeks cywilny.",
+            "entryIntoForce": "1965-01-01", "references": {"Akty zmieniające": wykaz}}
+    wpis = lambda i, d, p: {"id": i, "data": d, "html": True, "pdf": False, "pierwotny": p, "meta": {}}
+    teksty = ([wpis("DU/1964/93", D(1965, 1, 1), True)] if ma_pierwotny else []) + [wpis("DU/2014/121", D(2013, 12, 17), False)]
+
+    async def _teksty(c, info):
+        return meta, teksty
+
+    async def _artykul(c, info, w, art, d):
+        return pierwotny if w["pierwotny"] else kolejny
+
+    async def _meta(c, ident):
+        return {"ELI": ident, "announcementDate": f"{ident.split('/')[1]}-01-02", "promulgation": f"{ident.split('/')[1]}-01-20"}
+
+    async def _tekst(c, ident):
+        czytane.append(ident)
+        return WSTEP + akty[ident] if akty.get(ident) else None
+    nd._segmenty.clear(); nd._html_tj.clear()
+    stare = nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji
+    nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji = _teksty, _artykul, _meta, _tekst
+    try:
+        return asyncio.run(nd.verify_article_na_dzien("art. 5 KC", dzien)), czytane
+    finally:
+        nd._teksty, nd._artykul, nd._meta, nd._tekst_nowelizacji = stare
+
+
+INNE = [(f"201{i}-05-01", "w art. 77 uchyla się § 2.") for i in range(0, 4)]
+for opis, k in (("artykułu nie ma w tekście pierwotnym", {}), ("tekst pierwotny 404", {"pierwotny": ("blad", "HTTP 404")}),
+                ("brak tekstu sprzed dnia", {"ma_pierwotny": False}), ("inne brzmienie pierwotne", {"pierwotny": ("ok", STARY)})):
+    r, cz = pytaj(INNE, **k)
+    sprawdz(USTALONE in r and NOWY in r and "nie potwierdzone" in r and "(4)" in r, f"{opis}: brzmienie ustalone z kolejnego t.j.")
+    sprawdz(sorted(cz) == sorted(f"DU/201{i}/{900 + i}" for i in range(4)) and "DU/1990" not in r and "1990 poz." not in r,
+            f"{opis}: czytane i wymienione tylko nowelizacje po dniu")
+    for co, zla in (("zmiana artykułu po dniu", ("2012-03-01", "w art. 5 uchyla się zdanie drugie.")),
+                    ("artykuł dodany po dniu", ("2012-03-01", "po art. 4 dodaje się art. 5 w brzmieniu: „Art. 5. Brzmienie z kolejnego tekstu.”")),
+                    ("zmiana następnego dnia", ("2010-01-02", "art. 5 otrzymuje brzmienie: „Art. 5. Brzmienie z kolejnego tekstu.”")),
+                    ("nowe brzmienie całego działu", ("2012-03-01", "dział II otrzymuje brzmienie: „Dział II. Inne przepisy.”")),
+                    ("nowelizacja nieodczytana", ("2012-03-01", None)),
+                    ("nowelizacja bez daty", (None, "w art. 5 uchyla się zdanie drugie."))):
+        r, _ = pytaj(INNE + [zla], **k)
+        sprawdz("ustalenie=nieustalone" in r and "w brzmieniu na dzień" not in r.rsplit("[dla modelu]", 1)[1] and NOWY in r,
+                f"{opis}, {co}: nieustalone, bez gotowego cytatu na dzień")
+r, _ = pytaj(INNE + [("2014-06-01", None)])
+sprawdz("ustalenie=nieustalone" not in r and USTALONE in r, "nowelizacja ogłoszona i wchodząca w życie po kolejnym t.j. nie przeszkadza")
+r, _ = pytaj(INNE + [("2010-01-01", "w art. 5 uchyla się zdanie drugie.")])
+sprawdz(USTALONE in r, "zmiana w samym dniu już obowiązuje: brzmienie z kolejnego t.j.")
+for n, ok in ((30, True), (31, False)):
+    r, cz = pytaj([("2011-05-01", "w art. 77 uchyla się § 2.")] * n)
+    sprawdz((USTALONE in r) == ok and bool(cz) == ok, f"{n} nowelizacji po dniu: {'czytane' if ok else 'za dużo, nieustalone'}")
+for stan in (("niejednoznaczne", "dwie daty"), ("nie_obowiazuje", None), ("brak", None), ("blad", "HTTP 503")):
+    r, _ = pytaj(INNE, kolejny=stan)
+    sprawdz(USTALONE not in r, f"kolejny t.j. — {stan[0]}: bez ustalenia")
+    r, _ = pytaj(INNE, kolejny=stan, pierwotny=("blad", "HTTP 404"))
+    sprawdz(r.startswith("❌") and "HTTP 404" in r, f"kolejny t.j. — {stan[0]}, pierwotny 404: odmowa z przyczyną")
+r, _ = pytaj([])
+sprawdz("ustalenie=potwierdzone_kolejny_tj" in r, "brak nowelizacji po dniu: dotychczasowe potwierdzenie")
+print("wszystko OK" if not bledy else f"{bledy} błędów")
+sys.exit(1 if bledy else 0)

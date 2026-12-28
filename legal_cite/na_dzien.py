@@ -778,15 +778,21 @@ def _struktura(raw_html: str, art: str) -> dict | None:
     return wynik
 
 
+_MAKS_OKRES = 20     # ile nowelizacji między tekstami jednolitymi czytamy w całości
+_MAKS_PO_DNIU = 30   # a gdy jest ich więcej — ile po wskazanym dniu (k.c. na 1.05.2004: 26)
+
+
 async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.date,
                        art: str, sprawdzaj: bool, rozdzial: str | None = None,
                        ogloszone_do: _dt.date | None = None,
-                       bez_daty: list[dict] | None = None, struktura: dict | None = None) -> list[dict]:
+                       bez_daty: list[dict] | None = None, struktura: dict | None = None,
+                       dzien: _dt.date | None = None) -> list[dict]:
     """Nowelizacje ustawy wchodzące w życie w (od, do], z datą i — gdy sprawdzaj —
     informacją, czy wymieniają artykuł albo jego rozdział (None = nie dało się
     sprawdzić). Z listą `bez_daty` dopisuje do niej nowelizacje, dla których wykaz ELI
     nie podaje daty zmian (np. wejście warunkowe, np. ustawa o systemie EES), ogłoszone
-    najpóźniej `do` — przeczytane tak samo, z polem data=None."""
+    najpóźniej `do` — przeczytane tak samo, z polem data=None. Gdy nowelizacji jest za dużo,
+    a podano `dzien`, czytamy tylko te po nim i te bez daty; pozostałe mają wymienia=None."""
     data_ustawy = re.search(r'z dnia (\d{1,2} \w+ \d{4} r\.)', meta.get("title") or "")
     temat = _temat_ustawy(meta.get("title") or "")
     out = []
@@ -798,8 +804,13 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
     if ogloszone_do:  # wstępnie po roku z adresu (DU/RRRR/poz.), dokładnie po dacie ogłoszenia niżej
         wpisy = [(ent, d) for ent, d in wpisy
                  if not re.match(r'\w+/(\d{4})/', ent["id"]) or int(ent["id"].split("/")[1]) <= ogloszone_do.year]
-    sprawdzaj = sprawdzaj and len(wpisy) <= 20  # przy setkach nowelizacji (stan sprzed t.j.) nie pobieramy każdej
+    # przy setkach nowelizacji (stan sprzed pierwszego t.j. w ELI) nie pobieramy każdej; o brzmieniu z kolejnego
+    # tekstu rozstrzygają nowelizacje po dniu (k.c. na 1.01.2010: 6 z ponad 90)
+    czytane = wpisy if len(wpisy) <= _MAKS_OKRES else [
+        (ent, d) for ent, d in wpisy if dzien and (d is None or d > dzien)]
+    czytane = {ent["id"] for ent, _ in czytane} if sprawdzaj and len(czytane) <= _MAKS_PO_DNIU else set()
     for ent, d in wpisy:
+        sprawdzaj = ent["id"] in czytane
         poz = {"id": ent["id"], "data": d, "wymienia": None, "nowe_brzmienie": None, "uchyla": False,
                "calosciowa": False, "wejscie_aktu": None, "ogloszenie": None}
         m = None    # po błędzie pobrania nie mogą zostać metadane poprzedniej nowelizacji
@@ -976,10 +987,6 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                     f"jeszcze nie obowiązywała.")
         przed = [w for w in teksty if w["data"] and w["data"] <= dzien]
         po = [w for w in teksty if w["data"] and w["data"] > dzien]
-        if not przed:
-            return (f"❌ {ref} {nazwa}, {naglowek_dnia}: brak czytelnego tekstu jednolitego z tego "
-                    f"okresu w API ELI, więc brzmienia nie ustalam.")
-
         # najbliższy czytelny tekst przed dniem
         baza = stan_b = tekst_b = None
         for wpis in reversed(przed):
@@ -987,24 +994,30 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
             if stan_b != "blad":
                 baza = wpis
                 break
-        if baza is None:
-            return (f"❌ {ref} {nazwa}, {naglowek_dnia}: nie udało się odczytać tekstu "
-                    f"jednolitego sprzed tego dnia ({tekst_b}).")
         nast = stan_n = tekst_n = None
         for wpis in po:
             stan_n, tekst_n = await _artykul(c, info, wpis, art, dzien)
             if stan_n != "blad":
                 nast = wpis
                 break
+        # Bez tekstu sprzed dnia (ELI go nie ma albo chwilowo nie oddaje) zostaje kolejny: albo ustala brzmienie
+        # razem z nowelizacjami po dniu, albo jest pokazany jako nieustalony.
+        powod_braku = (f"nie udało się odczytać tekstu sprzed tego dnia ({tekst_b})" if przed else
+                       "w API ELI nie ma czytelnego tekstu sprzed tego dnia")
+        if baza is None and (nast is None or stan_n != "ok"):
+            return f"❌ {ref} {nazwa}, {naglowek_dnia}: {powod_braku}, więc brzmienia nie ustalam."
+        poczatek = baza["data"] if baza else dzien
 
         dzis = _dt.date.today()
         przyszly = dzien > dzis
         okno_do = nast["data"] if nast else dzien
-        struktura = _struktura(_html_tj.get(baza["id"], ""), art) if baza["html"] else None
+        struktura = _struktura(_html_tj.get(baza["id"], ""), art) if baza and baza["html"] else None
+        if struktura is None and stan_b != "ok" and nast and nast["html"]:   # artykuł dodany później albo brak bazy
+            struktura = _struktura(_html_tj.get(nast["id"], ""), art)
         rozdzial = ((struktura or {}).get("chpt") or "").replace(" ", "") or None
         bez_daty: list[dict] = []
-        lista = await _nowelizacje(c, meta, baza["data"], max(okno_do, dzien), art, sprawdzaj=True,
-                                   rozdzial=rozdzial, bez_daty=bez_daty, struktura=struktura)
+        lista = await _nowelizacje(c, meta, poczatek, max(okno_do, dzien), art, sprawdzaj=True,
+                                   rozdzial=rozdzial, bez_daty=bez_daty, struktura=struktura, dzien=dzien)
         # na dziś i na przyszłość: zmiany już ogłoszone, które wejdą w życie później
         zapowiedzi = (await _nowelizacje(c, meta, max(okno_do, dzien), _dt.date.max, art, sprawdzaj=True,
                                          rozdzial=rozdzial, struktura=struktura) if dzien >= dzis else [])
@@ -1014,7 +1027,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         if nast and not zapowiedzi:
             wyprzedzone = await _nowelizacje(c, meta, okno_do, _dt.date.max, art, sprawdzaj=True,
                                              rozdzial=rozdzial, ogloszone_do=nast["data"], struktura=struktura)
-            wyprzedzone = [p for p in wyprzedzone if p["ogloszenie"] and p["wymienia"] is not False]
+            wyprzedzone = [p for p in wyprzedzone if p["ogloszenie"] and _dotyka(p)]
             zapowiedzi = wyprzedzone
     zapowiedziane_uchylenie = next((p for p in zapowiedzi if p["uchyla"]), None)
     do_dnia = [p for p in lista if p["data"] <= dzien]
@@ -1030,7 +1043,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                  "nie_obowiazuje": "(artykuł wydrukowany z wyprzedzeniem)"}.get(stan, f"({tekst})")
         return f"\n\nBrzmienie w {ktory} tekście ({_zrodlo(wpis)}):\n{tresc}"
 
-    def wynik(ustalenie: str, kod: str, wpis: dict, stan: str, tekst: str | None, dodatek: str = "") -> str:
+    def wynik(ustalenie: str, kod: str, wpis: dict, stan: str, tekst: str | None, dodatek: str = "",
+              tylko_po_dniu: bool = False) -> str:
         z_kolejnego = wpis is nast or "kolejny" in kod or kod == "potwierdzone_brak_artykulu"
         niepewne = [p for p in bez_daty_dotyka
                     if z_kolejnego or p["ogloszenie"] is None or p["ogloszenie"] <= dzien]
@@ -1039,7 +1053,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                          f"dotyczyć {ref}, a wykaz ELI nie podaje daty ich wejścia w życie. "
                          f"Przy pominięciu tych zmian: {ustalenie}")
             kod = "nieustalone"
-            if nast and not (stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)):
+            if baza and nast and not (stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)):
                 dodatek = (_drugie_brzmienie("poprzednim", baza, stan_b, tekst_b) if wpis is nast
                            else _drugie_brzmienie("kolejnym", nast, stan_n, tekst_n))
         elif niepewne:
@@ -1061,13 +1075,14 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         else:
             tresc = tekst or ""
         znak = "📜" if wpis["html"] else "📄"
-        nowele = _opis_nowelizacji(lista, art, rozdzial)
+        nowele = _opis_nowelizacji([p for p in lista if p["data"] > dzien] if tylko_po_dniu else lista, art, rozdzial)
+        wykaz_od = max(poczatek, dzien) if tylko_po_dniu else poczatek
         return (f"{znak} **{nazwa}**, {ref} — {naglowek_dnia}{uwaga_jedn}\n"
                 f"(źródło: api.sejm.gov.pl, {_zrodlo(wpis)})\n"
                 f"Ustalenie: {ustalenie}"
                 + ("\nUwaga: data jest w przyszłości — brzmienie wg zmian już ogłoszonych." if przyszly else "")
                 + f"\n\n{tresc}{dodatek}"
-                + (f"\n\nNowelizacje ustawy wchodzące w życie od {baza['data']:%d.%m.%Y} do "
+                + (f"\n\nNowelizacje ustawy wchodzące w życie {'po' if tylko_po_dniu else 'od'} {wykaz_od:%d.%m.%Y} do "
                    f"{max(okno_do, dzien):%d.%m.%Y} (wg wykazu API ELI):\n{nowele}" if nowele else "")
                 + (f"\n\nOgłoszone zmiany wchodzące w życie po {max(okno_do, dzien):%d.%m.%Y}:\n"
                    f"{_opis_nowelizacji(zapowiedzi, art, rozdzial)}" if zapowiedzi else "")
@@ -1086,7 +1101,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                    f"cytuj_jako=„{ref} {nazwa}, {_zrodlo(wpis)}” (brzmienie tego tekstu; nie "
                    f"ustalono, czy obowiązywało w dniu {dzien:%d.%m.%Y})"))
 
-    if not do_dnia:
+    if baza and not do_dnia:
         return wynik(f"potwierdzone — od daty tego tekstu ({baza['data']:%d.%m.%Y}) do "
                      f"{dzien:%d.%m.%Y} nie weszła w życie żadna nowelizacja ustawy.",
                      "potwierdzone_brak_nowelizacji", baza, stan_b, tekst_b)
@@ -1153,11 +1168,26 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                      f"{ref} weszły w życie przed tym dniem, więc podaję brzmienie z kolejnego tekstu. "
                      "Zmiana mogła też dotknąć artykułu pośrednio — sprawdź wykaz poniżej.",
                      "ustalone_z_tresci_nowelizacji", nast, stan_n, tekst_n)
-    if wymieniajace and all(p["data"] > dzien for p in wymieniajace) and not any(_dotyka(p) for p in do_dnia):
+    if baza and wymieniajace and all(p["data"] > dzien for p in wymieniajace) and not any(_dotyka(p) for p in do_dnia):
         return wynik("ustalone z treści nowelizacji (nie potwierdzone) — nowelizacje wymieniające "
                      f"{ref} weszły w życie dopiero po tym dniu, więc podaję brzmienie sprzed nich. "
                      "Zmiana mogła też dotknąć artykułu pośrednio — sprawdź wykaz poniżej.",
                      "ustalone_z_tresci_nowelizacji", baza, stan_b, tekst_b)
+
+    # Kolejny tekst i wszystkie nowelizacje po dniu przeczytane, żadna nie dotyka artykułu: jego brzmienie stało
+    # już w tym dniu, choćby tekstu sprzed dnia nie było (art. 385¹ k.c. na 1.01.2010 — t.j. w ELI są od 2014 r.).
+    if nast and stan_n == "ok" and po_dniu and not any(_dotyka(p) for p in po_dniu):
+        return wynik(f"ustalone z treści nowelizacji (nie potwierdzone) — w żadnej z nowelizacji, które wg wykazu ELI "
+                     f"weszły w życie po tym dniu, a przed kolejnym tekstem jednolitym ({len(po_dniu)}), nie "
+                     f"rozpoznano zmiany {ref}, więc podaję brzmienie z tego tekstu. Rozpoznanie jest heurystyczne, "
+                     "wcześniejsze nowelizacje mogły mieć przepisy wchodzące w życie później, a pisownia (np. „nie” "
+                     "łącznie albo rozdzielnie) może różnić się od ówczesnego druku.",
+                     "ustalone_z_kolejnego_tj_i_nowelizacji", nast, stan_n, tekst_n, tylko_po_dniu=True)
+    if baza is None:
+        return wynik(f"nieustalone — {powod_braku}, a po nim weszły w życie nowelizacje, które mogły zmienić {ref} "
+                     "(rozpoznano możliwą zmianę albo nie sprawdzono ich treści). Podaję tylko brzmienie z kolejnego "
+                     "tekstu jednolitego; ustal, czy obowiązywało w tym dniu.",
+                     "nieustalone", nast, stan_n, tekst_n, tylko_po_dniu=True)
 
     # Nie ma kolejnego t.j., ale każdą nowelizację z okresu przeczytaliśmy i żadna
     # nie dotyka artykułu (ani jego rozdziału, ani całej ustawy) — brzmienie bez zmian.
