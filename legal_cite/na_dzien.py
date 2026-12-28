@@ -137,6 +137,7 @@ async def _artykul(c: httpx.AsyncClient, info: dict, wpis: dict, art: str,
         trafienia = [j for j in jednostki if j.klucz == klucz]
         if not trafienia:
             return "brak", None
+        _zmiany_pdf[(wpis["id"], klucz)] = _daty_z_przypisow(od.przypisy, [n for j in trafienia for n in j.odnosniki])
         wybor, nieznane = core._wybierz_brzmienie([j.data for j in trafienia], dzien)
         jedn = trafienia[wybor]
         if core._jeszcze_nie(od.przypisy, jedn.wlasny_odnosnik, dzien):
@@ -150,6 +151,35 @@ async def _artykul(c: httpx.AsyncClient, info: dict, wpis: dict, art: str,
         return "blad", type(e).__name__
     finally:
         core._NA_DZIEN.reset(token)
+
+
+# przypis t.j. o zmianie przepisu („Dodany przez art. 1 pkt 4 ustawy…”, „W brzmieniu ustalonym przez…”); przypisy
+# „Obecnie: …” i „Ustawa utraciła moc…” też mają daty, ale nie mówią o zmianie tekstu artykułu
+_PRZYPIS_ZMIANY_RE = re.compile(r'\bprzez\s+(?:art\.|§|pkt|lit\.|ustaw|rozporządz)|^\s*(?:wszed|wesz|wejd|wchodz)\w*\s+w\s+życie', re.I)
+_zmiany_pdf: dict[tuple[str, str], list[_dt.date | None]] = {}   # (t.j. w PDF, artykuł) → daty z przypisów
+
+
+def _daty_z_przypisow(mapa: dict[str, str], numery: list[str]) -> list[_dt.date | None]:
+    """Daty wejścia w życie z przypisów o zmianie przepisu; None = przypis o zmianie bez czytelnej daty."""
+    return [core._data_wejscia(mapa, nr) for nr in dict.fromkeys(numery)
+            if _PRZYPIS_ZMIANY_RE.search(mapa.get(nr) or "") and not re.match(r'\s*Obecnie\b', mapa[nr])
+            and not core._DO_WEJSCIA_RE.search(mapa[nr])]
+
+
+def _daty_zmian(wpis: dict, art: str) -> list[_dt.date | None]:
+    """Kiedy wg przypisów tekstu jednolitego weszły w życie zmiany artykułu. Wykaz ELI ma jedną datę na nowelizację,
+    a jej przepisy miewają różne terminy (k.k.w. i Dz.U. 2022 poz. 1855; ustawa o cudzoziemcach, art. 252)."""
+    klucz = core._kanon_art(art)
+    if not wpis["html"]:
+        return _zmiany_pdf.get((wpis["id"], klucz), [])
+    raw = _html_tj.get(wpis["id"], "")
+    mapa = core._odnosniki(f"przypisy@{wpis['id']}", raw)
+    jedn_re = core._UNIT_RE if 'class="unit unit_arti' in raw else core._UNIT_PARA_RE
+    numery: list[str] = []
+    for m in jedn_re.finditer(raw):
+        if 'pass_' not in m.group(1) and re.sub(r'_(\d+)_([a-z]+)$', r'_\1\2', m.group(2).lower()) == klucz:
+            numery += core._SUP_NR_RE.findall(raw[m.start():core._koniec_div(raw, m.start())])
+    return _daty_z_przypisow(mapa, numery)
 
 
 _RE_ZNACZNIK_HTML = re.compile(r'</?(?:p|div|span|a|sup|sub|br|table|tr|td|th|li|ul|ol|body|html|h[1-6]|em|strong|b|i)\b[^>]*>', re.I)
@@ -1075,6 +1105,15 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     niedawne = [p for p in do_dnia if p["data"] > dzien - _ODROCZENIE]
     niepelne = baza is None or len(lista) + len(bez_daty) > _MAKS_OKRES    # nie wszystkie nowelizacje przeczytane
 
+    # Daty zmian artykułu z przypisów kolejnego tekstu. Późniejsze niż ten tekst dotyczą brzmień drukowanych z
+    # wyprzedzeniem, które wybiera już `_artykul`.
+    rozne = bool(baza and nast and not (stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)))
+    z_przypisow = _daty_zmian(nast, art) if nast and stan_n == "ok" else []
+    zmiany = sorted({d for d in z_przypisow if d and (baza is None or d > baza["data"]) and d <= nast["data"]})
+    # termin zmiany znany: z przypisu albo dlatego, że każda możliwa nowelizacja weszła w życie jednego dnia
+    termin_znany = ((bool(zmiany) and None not in z_przypisow)
+                    or not any(_dotyka(p) and not p["jeden_termin"] for p in do_dnia))
+
     # Nowelizacje bez daty w wykazie ELI (np. wejście warunkowe), które mogły dotknąć artykułu: nie wiemy, po
     # której stronie dnia weszły w życie. Ogłoszone do tego dnia podważają każde ustalenie; ogłoszone później
     # mogły zmienić tylko kolejny tekst jednolity, więc podważają ustalenie oparte na nim.
@@ -1087,6 +1126,22 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
 
     def wynik(ustalenie: str, kod: str, wpis: dict, stan: str, tekst: str | None, dodatek: str = "",
               wokol_dnia: bool = False) -> str:
+        sporne = ([d for d in zmiany if d > dzien] if wpis is nast else
+                  [d for d in zmiany if d <= dzien] if wpis is baza and rozne else
+                  # to samo brzmienie, ale przed dniem możliwa inna zmiana, a przypis mówi o zmianie po nim: A → B → A
+                  [d for d in zmiany if d > dzien] if wpis is baza and any(_dotyka(p) for p in do_dnia) else [])
+        # także „artykuł nie istniał”: dodany wcześniej, niż wynika z wykazu (stan „brak” w poprzednim tekście)
+        if sporne and kod not in ("nieustalone", "ustalone_uchylony"):
+            ustalenie = (f"nieustalone — wg przypisów kolejnego tekstu ({_zrodlo(nast)}) {ref} zmieniono z dniem "
+                         f"{', '.join(f'{d:%d.%m.%Y}' for d in sporne)}, "
+                         + ("po dniu, o który pytasz, więc jego brzmienie mogło wtedy jeszcze nie obowiązywać."
+                            if sporne[0] > dzien else
+                            "nie później niż w dniu, o który pytasz, więc brzmienie sprzed zmiany mogło już nie obowiązywać.")
+                         + " Wykaz ELI podaje jedną datę dla całej nowelizacji, a jej przepisy mogą mieć różne terminy.")
+            kod = "nieustalone"
+            if baza:
+                dodatek = (_drugie_brzmienie("poprzednim", baza, stan_b, tekst_b) if wpis is nast
+                           else _drugie_brzmienie("kolejnym", nast, stan_n, tekst_n))
         z_kolejnego = wpis is nast or "kolejny" in kod or kod == "potwierdzone_brak_artykulu"
         niepewne = [p for p in bez_daty_dotyka
                     if z_kolejnego or p["ogloszenie"] is None or p["ogloszenie"] <= dzien]
@@ -1095,7 +1150,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                          f"dotyczyć {ref}, a wykaz ELI nie podaje daty ich wejścia w życie. "
                          f"Przy pominięciu tych zmian: {ustalenie}")
             kod = "nieustalone"
-            if baza and nast and not (stan_b == stan_n == "ok" and _taki_sam(tekst_b, tekst_n)):
+            if rozne:
                 dodatek = (_drugie_brzmienie("poprzednim", baza, stan_b, tekst_b) if wpis is nast
                            else _drugie_brzmienie("kolejnym", nast, stan_n, tekst_n))
         elif niepewne:
@@ -1166,6 +1221,12 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     # Kolejny t.j. drukujący kilka brzmień (np. tylko przyszłe, z nowelizacji ogłoszonej przed nim)
     # nie potwierdza niczego — k.c. art. 385⁵ na 30.06.2023 wychodził „potwierdzone” bez tekstu.
     if baza and nast and not po_dniu and stan_n != "niejednoznaczne":
+        if not termin_znany:
+            return wynik(f"ustalone z treści nowelizacji (nie potwierdzone) — wg wykazu ELI wszystkie nowelizacje z "
+                         f"okresu między tekstami jednolitymi weszły w życie najpóźniej {dzien:%d.%m.%Y}, więc podaję "
+                         f"brzmienie z kolejnego tekstu. Nie ustalono jednak, czy przepis zmieniający {ref} nie miał "
+                         "późniejszego terminu — sprawdź przepis końcowy nowelizacji.",
+                         "ustalone_z_tresci_nowelizacji", nast, stan_n, tekst_n)
         return wynik(f"potwierdzone — wszystkie nowelizacje z okresu między tekstami jednolitymi "
                      f"weszły w życie najpóźniej {dzien:%d.%m.%Y}, a kolejny tekst je uwzględnia.",
                      "potwierdzone_kolejny_tj", nast, stan_n, tekst_n)
@@ -1194,7 +1255,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     pozniej = [p for p in lista + wyprzedzone
                if ostatnia and p is not ostatnia and p["data"] >= ostatnia["data"]]
     if (nast and stan_n == "ok" and ostatnia and all(p["data"] <= dzien for p in wymieniajace)
-            and (not niepelne or ostatnia["jeden_termin"])
+            and (ostatnia["jeden_termin"] or (bool(zmiany) and None not in z_przypisow))
             and ostatnia["nowe_brzmienie"] and _taki_sam(ostatnia["nowe_brzmienie"], tekst_n)
             and (not any(_dotyka(p) for p in pozniej if p["data"] <= dzien)
                  or not any(_dotyka(p) for p in pozniej if p["data"] > dzien))):
