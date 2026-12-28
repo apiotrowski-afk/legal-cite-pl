@@ -24,7 +24,8 @@ from legal_cite import na_dzien  # noqa: E402
 DZIS = __import__("datetime").date.today().isoformat()
 POTW = ("potwierdzone_brak_nowelizacji", "potwierdzone_identyczne_w_kolejnym_tj",
         "potwierdzone_kolejny_tj", "potwierdzone_brzmieniem_z_nowelizacji", "potwierdzone_brak_artykulu")
-USTAL = POTW + ("ustalone_z_tresci_nowelizacji", "ustalone_bez_zmian_z_tresci_nowelizacji")
+USTAL = POTW + ("ustalone_z_tresci_nowelizacji", "ustalone_bez_zmian_z_tresci_nowelizacji",
+                "ustalone_z_kolejnego_tj_i_nowelizacji")
 # (cytat, dzień, musi zawierać, nie może zawierać, dopuszczalne ustalenia; None = odmowa „❌”)
 PRZYPADKI = [
     ("art. 118 KC", "2018-07-08", ["lat dziesięć"], ["sześć lat"], POTW),
@@ -91,7 +92,7 @@ PRZYPADKI = [
      ["tylko dla aktów polskich"], [None]),
     ("art. 118 KC", "2018-13-45", ["Nierozpoznana data"], [], None),
     # bez znanej odpowiedzi — sprawdzamy, że narzędzie nie udaje pewności
-    ("art. 385¹ § 1 KC", "2010-01-01", ["niedozwolone postanowienia"], [], USTAL + ("nieustalone",)),
+    ("art. 385¹ § 1 KC", "2010-01-01", ["niedozwolone postanowienia"], [], USTAL),
     ("art. 148 § 1 KK", DZIS, ["od lat 10"], [], USTAL + ("nieustalone",)),
     ("art. 70 § 1 O.p.", "2020-01-01", ["5 lat"], [], USTAL + ("nieustalone",)),
     ("art. 118 KC", "2028-12-01", ["sześć lat"], [], USTAL + ("nieustalone",)),
