@@ -1312,20 +1312,23 @@ _AKAPIT_CENTER_RE = re.compile(
     r'<div data-template="xText"[^>]*\bALIGN="center"[^>]*>(.*?)</div>', re.IGNORECASE | re.DOTALL)
 _ZABLAKANY_DZU_RE = re.compile(
     r'<div data-template="xText"[^>]*>\s*\(Dz\.\s*U\.[^()<]*\)\s*\.?\s*</div>', re.IGNORECASE)
-_POCZATEK_POGRUBIONY_RE = re.compile(r'\s*(?:<(?!B\b)[^>]*>\s*)*<B\b', re.IGNORECASE)
+# samo oznaczenie jednostki z numerem („Rozdział 2”, „DZIAŁ IIda”) albo adnotacja „(oznaczenie rozdziału 1 … uchylone)”
 _NAGLOWEK_JEDNOSTKI_RE = re.compile(
-    r'(?:DZIAŁ|ROZDZIAŁ|ODDZIAŁ|TYTUŁ|KSIĘGA|CZĘŚĆ)\b'
-    r'|(?:Dział|Rozdział|Oddział|Tytuł|Księga|Część)\s+[IVXLCDM\d]\S*(?:\s[^.;:,]*)?$'
-    r'|\((?=[^()]*(?:uchylon|skreślon))[^()]*(?:rozdział|dział|tytuł|księg|częś|przepis|oznaczeni)', re.UNICODE)
+    r'(?:dział|rozdział|oddział|tytuł|księga|część)\s+(?:[IVXLCDM]+|\d+)[a-z]{0,3}\.?$'
+    r'|\((?=[^()]*(?:uchylon|skreślon))[^()]*(?:rozdział|dział|tytuł|księg|częś|przepis|oznaczeni)[^()]*\)[^()]*$',
+    re.IGNORECASE)
 
 
 def _bez_obcych_akapitow(html: str) -> str:
     """Usuwa z artykułu wyśrodkowane nagłówki i zabłąkane przypisy. Samo wyśrodkowanie nie wystarcza: ELI środkuje
     też treść (art. 68 § 1 k.p. w t.j. 2022, wzory w art. 27 u.p.d.o.f.), a jej usunięcie dawało puste „§ 1.”."""
     def zamien(m: re.Match) -> str:
+        def tekst(h: str) -> str:
+            return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', h))).strip()
         bez_przypisu = re.sub(r'<A\b[^>]*gloss-link.*', '', m.group(1), flags=re.IGNORECASE | re.DOTALL)
-        tekst = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>|&nbsp;', ' ', bez_przypisu)).strip()
-        naglowek = _POCZATEK_POGRUBIONY_RE.match(m.group(1)) or _NAGLOWEK_JEDNOSTKI_RE.match(tekst)
+        # nagłówek jest pogrubiony w całości; zdanie z pogrubionym słowem zostaje
+        niepogrubione = tekst(re.sub(r'<B\b[^>]*>.*?</B>', ' ', bez_przypisu, flags=re.IGNORECASE | re.DOTALL))
+        naglowek = not niepogrubione or _NAGLOWEK_JEDNOSTKI_RE.match(tekst(bez_przypisu))
         return "" if naglowek else m.group(0)
     return _ZABLAKANY_DZU_RE.sub("", _AKAPIT_CENTER_RE.sub(zamien, html))
 

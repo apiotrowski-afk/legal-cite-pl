@@ -8,6 +8,8 @@ Przypadki z masowego testu „na dzień” (2026-11-10, osiem kodeksów, ok. 25 
 - wyśrodkowana TREŚĆ, której nie wolno usunąć: zdanie w art. 68 § 1 k.p. (t.j. 2022), wzór w art. 27 u.p.d.o.f. (t.j. 2020);
 - „l” i „1” zamienione w numerze: `arti_5891` = art. 589l, `arti_61ls` = art. 611s (k.p.k., t.j. 2016).
 
+Treść przykładów jest skrócona albo sztuczna; nie są to cytaty przepisów.
+
     python testy/wady_html_eli.py
 """
 import pathlib, sys
@@ -39,6 +41,9 @@ HTML = "".join([
     art("32", tekst("Trzydzieści dwa.") + srodek("DZIAŁ IIda")),
     art("33", srodek("Rozdział 5 stosuje się odpowiednio.")),
     art("34", srodek("Sąd wydaje <B>postanowienie</B>.")),
+    art("35", srodek("<B>Sąd</B> wydaje wyrok.")),
+    art("36", tekst("Trzydzieści sześć.") + "".join(srodek(o + "<B>Przepisy ogólne</B>") for o in ("", " ", "&nbsp;", "&#160;", "\u00a0"))),
+    art("37", srodek("Rozdział 5 stosuje się odpowiednio") + srodek("DZIAŁ I STOSUJE SIĘ ODPOWIEDNIO.")),
     art("15", tekst("Sąd właściwy pozostaje właściwy.")
         + '<div class="unit unit_chpt pro-text with-title" id="x-chpt_1" data-id="chpt_1"><h3>Rozdział 1 Właściwość rzeczowa</h3></div>'),
     art("316", tekst("Podrobione znaki należy usunąć.")
@@ -67,6 +72,9 @@ PRZYPADKI = [
     ("32", "dwa", "DZIAŁ"),
     ("33", "stosuje się odpowiednio", None),
     ("34", "postanowienie", None),
+    ("35", "Sąd wydaje wyrok", None),
+    ("36", "sześć", "ogólne"),
+    ("37", "Rozdział 5 stosuje się odpowiednio DZIAŁ I STOSUJE", None),
     ("589l", "niezwłocznie", None),
     ("611s", "Trybunałem", None),
     ("701", "jeden", None),          # zwykły numer z „1” na końcu — bez zmian
