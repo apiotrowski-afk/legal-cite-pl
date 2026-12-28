@@ -1086,6 +1086,65 @@ async def _akt_ue_na_dzien(act: str, dzien: _dt.date) -> dict | str | None:
     return await core._akt_ue_z_cytatu(act, dzien)
 
 
+_ZDANIE_WEJSCIA = re.compile(r'(?:\bArt\.\s*\d+[a-z]*\.\s*(?:1\.\s*)?)?\b(?:Ustawa|Kodeks|Przepisy ustawy|Rozporządzenie|Zarządzenie|Uchwała)\b'
+                             r'[^.;„”]{0,80}?\bwchodz\w+ w życie')
+# koniec zdania: kropka przed nowym zdaniem, przypisem „1) Niniejsza…” albo końcem tekstu, ale nie „Dz. U.” ani „r. o”
+_KONIEC_ZDANIA = re.compile(r'(?<!\bDz)(?<!\bU)(?<!\bz)\.(?=\s*$|\s+(?:[A-ZŁŚŻ]|\d+\)\s+[A-ZŁŚŻ]))')
+_MAKS_CYTAT = 1200
+
+
+def _przepis_koncowy(tekst: str) -> str | None:
+    """Zdanie o wejściu ustawy w życie (ostatnie w akcie), razem z wyjątkami; None, gdy go nie rozpoznano."""
+    plaski = _tekst_plaski(tekst)
+    trafienia = list(_ZDANIE_WEJSCIA.finditer(plaski))
+    if not trafienia:
+        return None
+    od = plaski[trafienia[-1].start():]
+    koniec = _KONIEC_ZDANIA.search(od, trafienia[-1].end() - trafienia[-1].start())
+    zdanie = (od[:koniec.end()] if koniec else od).strip()
+    return zdanie if len(zdanie) <= _MAKS_CYTAT else zdanie[:_MAKS_CYTAT].rstrip() + " …"
+
+
+async def _przed_wejsciem(c: httpx.AsyncClient, meta: dict, info: dict, nazwa: str, ref: str, art: str,
+                          dzien: _dt.date, wejscie: _dt.date) -> str:
+    """Odpowiedź na pytanie o dzień sprzed wejścia aktu w życie. ELI podaje termin zasadniczy, a pojedyncze przepisy
+    bywają wcześniejsze (ustawa o KRS: całość 1.01.2001, art. 6 już 14 dni po ogłoszeniu w 1997 r.)."""
+    odmowa = (f"❌ {nazwa} weszła w życie {wejscie:%d.%m.%Y}; w dniu {dzien:%d.%m.%Y} jeszcze nie obowiązywała.")
+    ogloszenie = _data(meta.get("promulgation"))
+    ident = f"{info['pub']}/{info['year']}/{info['pos']}"
+    try:
+        tekst = await _tekst_nowelizacji(c, ident)
+    except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
+        logger.warning("przepis koncowy %s blad=%s", ident, type(e).__name__)
+        tekst = None
+    koncowy = _przepis_koncowy(tekst) if tekst else None
+    wsteczna = bool(koncowy and re.search(r'(?i)\bz mocą\b', koncowy))
+    if ogloszenie and dzien < ogloszenie and not wsteczna:
+        return odmowa if koncowy else f"{odmowa} Ogłoszono ją {ogloszenie:%d.%m.%Y}."
+    if tekst and koncowy and _jeden_termin(tekst):
+        return odmowa
+    wstep = (f"❌ {ref} {nazwa}, brzmienie na dzień {dzien:%d.%m.%Y}: nieustalone. Akt co do zasady wszedł w życie "
+             f"{wejscie:%d.%m.%Y}, ")
+    if not tekst:
+        return (f"{wstep}ale nie udało się odczytać jego tekstu, więc nie wykluczam, że {ref} obowiązywał wcześniej. "
+                "Sprawdź przepis końcowy w Dz.U.")
+    if not koncowy:
+        return (f"{odmowa} Data pochodzi z ELI: w tekście aktu nie rozpoznano przepisu o wejściu w życie (kodeksy "
+                "wprowadza zwykle osobna ustawa), a tam mogą być inne terminy dla pojedynczych przepisów.")
+    struktura = _struktura(tekst, art) if "<" in tekst else None
+    rozdzial = ((struktura or {}).get("chpt") or "").replace(" ", "")
+    wyjatki = koncowy[_ZDANIE_WEJSCIA.search(koncowy).end():]
+    if _wymienia(wyjatki, art) or (rozdzial and re.search(rf'(?i)rozdzia\w*\s+{re.escape(rozdzial)}(?![\d\w])', wyjatki)):
+        ocena = f"ale przepis końcowy przewiduje osobny termin dla {ref}. Ustal go z tego przepisu:"
+    elif (re.search(r'(?i)wyjątk', wyjatki) and not wsteczna and not koncowy.endswith("…")
+          and not re.search(r'(?i)\b(?:rozdzia|dzia[łl]|oddzia|tytu|ksi[ęe]g|częś)', wyjatki)):
+        return (f"{odmowa} Przepis końcowy przewiduje inne terminy dla niektórych przepisów, ale nie rozpoznano wśród "
+                f"nich {ref}: „{koncowy}”")
+    else:
+        ocena = f"ale przepisy o wejściu w życie przewidują też inne terminy i nie rozstrzygam, czy dotyczą {ref}. Sprawdź:"
+    return f"{wstep}{ocena} „{koncowy}”"
+
+
 async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     dzien = _data(na_dzien)
     if not dzien:
@@ -1147,8 +1206,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
             return f"❌ Nie udało się pobrać metadanych {nazwa} z api.sejm.gov.pl ({powod})"
         wejscie = _data(meta.get("entryIntoForce"))
         if wejscie and dzien < wejscie:
-            return (f"❌ {nazwa} weszła w życie {wejscie:%d.%m.%Y}; w dniu {dzien:%d.%m.%Y} "
-                    f"jeszcze nie obowiązywała.")
+            return await _przed_wejsciem(c, meta, info, nazwa, ref, art, dzien, wejscie)
         przed = [w for w in teksty if w["data"] and w["data"] <= dzien]
         po = [w for w in teksty if w["data"] and w["data"] > dzien]
         # najbliższy czytelny tekst przed dniem
