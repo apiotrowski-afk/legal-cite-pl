@@ -100,11 +100,19 @@ sprawdz("ustalenie=nieustalone" not in r and NOWY in r, "całe nowe brzmienie, u
 r, _ = pytaj(INNE + [("2009-06-01", "w art. 77 uchyla się § 2. Art. 2. W ustawie z dnia 5 maja 2008 r. o zmianie ustawy - Kodeks cywilny "
                       "art. 1 otrzymuje brzmienie: „Art. 1. W ustawie z dnia 23 kwietnia 1964 r. - Kodeks cywilny (Dz. U. Nr 16, poz. 93) w art. 5 uchyla się § 2.” ")])
 sprawdz(USTALONE not in r, "zmiana innej nowelizacji: jej termin nieznany, bez ustalenia")
+r, _ = pytaj(INNE + [("2009-06-01", "w art. 5 uchyla się § 3. Art. 2. W ustawie z dnia 5 maja 2008 r. o zmianie ustawy - Kodeks cywilny "
+                      "art. 1 otrzymuje brzmienie: „Art. 1. W ustawie z dnia 23 kwietnia 1964 r. - Kodeks cywilny (Dz. U. Nr 16, poz. 93) w art. 5 uchyla się § 2.” ")])
+sprawdz(USTALONE not in r, "zmiana bezpośrednia i pośrednia w jednej nowelizacji: bez ustalenia")
+r, _ = pytaj(INNE + [("2006-01-01", "użyte w ustawie wyrazy „sąd” zastępuje się wyrazami „sąd rejonowy”. " + ODROCZ)], przed=0)
+sprawdz(USTALONE not in r, "starsza przeczytana zmiana całej ustawy z odroczonym terminem: bez ustalenia")
 r, _ = pytaj(INNE + [("2009-06-01", "Trybunał Konstytucyjny orzeka: ustawa z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodna z art. 2 Konstytucji.")])
 sprawdz("ustalenie=nieustalone" in r, "wyrok TK o całej ustawie: nieustalone")
 for t, ok in (("Art. 9. Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia.", True), ("Art. 9. Ustawa wchodzi w życie z dniem 1 lipca 2009 r.", True),
               ("Art. 9. Ustawa wchodzi w życie", False), ("Ustawa wchodzi w życie po upływie 14 dni od dnia ogłoszenia, z zastrzeżeniem art. 8.", False),
               ("Art. 8. Przepis art. 1 pkt 1 wchodzi w życie z dniem 1 stycznia 2011 r. Art. 9. Ustawa wchodzi w życie z dniem 1 lipca 2009 r.", False),
+              ("Ustawa wchodzi w życie z dniem 1 czerwca 2009 r., z wyjątkiem art. 1 pkt 1 — z dniem 1 stycznia 2011 r.", False),
+              ("Ustawa wchodzi w życie z dniem 1 czerwca 2009 r. z mocą od dnia 1 stycznia 2009 r.", False),
+              ("Art. 1 pkt 1 wchodzi w życie z dniem 1 stycznia 2011 r. " + "Przepis. " * 300 + "Ustawa wchodzi w życie z dniem 1 czerwca 2009 r.", False),
               (ODROCZ, False), ("", False)):
     sprawdz(nd._jeden_termin(t) == ok, f"jeden termin = {ok}: {t[:90]!r}")
 TK = "Trybunał Konstytucyjny orzeka: art. {} ustawy z dnia 23 kwietnia 1964 r. - Kodeks cywilny jest niezgodny z art. 2 Konstytucji."

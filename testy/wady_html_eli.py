@@ -89,5 +89,11 @@ for zly in ("5891", "61ls", "70l"):
     ok = zly not in jedn
     bledy += not ok
     print("ok " if ok else "ZLE", f"brak klucza {zly}")
-print(f"\n{len(PRZYPADKI) + 3 - bledy}/{len(PRZYPADKI) + 3}")
+ODNOSNIK = '<A class="gloss-link" href="#gloss-1"><sup>1)</sup></A>'
+for opis, tresc, zostaje in (("odnośnik przed treścią", ODNOSNIK + "Sąd wydaje postanowienie.", True),
+                             ("odnośnik po oznaczeniu", "Rozdział 2" + ODNOSNIK, False)):
+    ok = bool(core._bez_obcych_akapitow(f'<div data-template="xText" ALIGN="center">{tresc}</div>')) == zostaje
+    bledy += not ok
+    print("ok " if ok else "ZLE", opis)
+print(f"\n{len(PRZYPADKI) + 5 - bledy}/{len(PRZYPADKI) + 5}")
 sys.exit(1 if bledy else 0)

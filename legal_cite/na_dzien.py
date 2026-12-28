@@ -14,7 +14,7 @@ i porównania tekstów:
 3. wszystkie nowelizacje z okresu między "przed" a "po" weszły w życie najpóźniej
    we wskazanym dniu → brzmienie z "po".
 
-W pozostałych przypadkach narzędzie podaje oba brzmienia i nowelizacje z
+W pozostałych przypadkach narzędzie podaje dostępne brzmienia i nowelizacje z
 datami. Wzmianka o artykule w treści nowelizacji („art. 118 otrzymuje
 brzmienie”) jest tylko wskazówką: zmiana może też dotknąć artykułu pośrednio
 („uchyla się rozdział 3”), więc brak wzmianki nigdy nie znaczy „bez zmian”.
@@ -785,14 +785,16 @@ _bez_odroczen: dict[str, bool] = {}   # adres nowelizacji → przepis końcowy w
 
 def _jeden_termin(tekst: str) -> bool:
     """Czy przepis końcowy nowelizacji wprowadza w życie całą ustawę jednego dnia. True tylko przy pełnym zdaniu
-    z terminem, bez wyjątku, zastrzeżenia i bez innego „wchodzi w życie” w pobliżu; w każdej wątpliwości False."""
+    z terminem, bez wyjątku, zastrzeżenia i bez innego „wchodzi w życie” w całym akcie; w każdej wątpliwości False."""
     czysty = re.sub(r'\s+', ' ', core._strip_html(tekst) if "<" in tekst else tekst)
     m = None
     for m in _WEJSCIE_RE.finditer(czysty):
         pass
     if m is None or re.search(r'(?i)wyjątk|zastrzeż|z tym,? że|przy czym|z mocą|warunk|\bart\. ', m.group(0)):
         return False
-    return not re.search(r'(?i)\bwchodz\w+ w życie', czysty[max(0, m.start() - 1500):m.start()] + czysty[m.end():m.end() + 3000])
+    reszta = czysty[:m.start()] + " " + czysty[m.end():]
+    # „… 2009 r., z wyjątkiem …”, „… 2009 r. z mocą od …”: kropka skrótu nie kończy zdania
+    return not re.match(r'\s*[^\sA-ZĄĆĘŁŃÓŚŹŻ„”"\d(\[*]', czysty[m.end():]) and not re.search(r'(?i)\bwchodz\w+ w życie', reszta)
 
 
 def _zakres_wyroku(tekst: str, data_ustawy: str) -> str:
@@ -806,7 +808,7 @@ def _zakres_wyroku(tekst: str, data_ustawy: str) -> str:
 _MAKS_OKRES = 20     # ile nowelizacji między tekstami jednolitymi czytamy w całości
 _MAKS_WOKOL_DNIA = 40   # a gdy jest ich więcej — ile po wskazanym dniu i niedawnych (k.c. na 1.01.2010: 20)
 # Nowelizacja sprzed dnia mogła mieć przepis, który wszedł w życie po nim (wykaz ELI podaje jedną datę).
-_ODROCZENIE = _dt.timedelta(days=3 * 366)
+_ODROCZENIE = _dt.timedelta(days=3 * 366)    # około 3 lat
 
 
 async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.date,
@@ -819,7 +821,7 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
     sprawdzić). Z listą `bez_daty` dopisuje do niej nowelizacje, dla których wykaz ELI
     nie podaje daty zmian (np. wejście warunkowe, np. ustawa o systemie EES), ogłoszone
     najpóźniej `do` — przeczytane tak samo, z polem data=None. Gdy nowelizacji jest za dużo,
-    a podano `dzien`, czytamy tylko te po nim, z 3 lat przed nim i bez daty; pozostałe mają wymienia=None."""
+    a podano `dzien`, czytamy tylko te po nim, z ok. 3 lat przed nim i bez daty; pozostałe mają wymienia=None."""
     data_ustawy = re.search(r'z dnia (\d{1,2} \w+ \d{4} r\.)', meta.get("title") or "")
     temat = _temat_ustawy(meta.get("title") or "")
     out = []
@@ -839,7 +841,8 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
     for ent, d in wpisy:
         sprawdzaj = ent["id"] in czytane
         poz = {"id": ent["id"], "data": d, "wymienia": None, "nowe_brzmienie": None, "uchyla": False,
-               "calosciowa": False, "wejscie_aktu": None, "ogloszenie": None, "jeden_termin": False}
+               "calosciowa": False, "wejscie_aktu": None, "ogloszenie": None, "jeden_termin": False,
+               "przeczytana": False}
         m = None    # po błędzie pobrania nie mogą zostać metadane poprzedniej nowelizacji
         if sprawdzaj or ogloszone_do or d is None:
             # data z wykazu dotyczy zmian TEJ ustawy; cała nowelizacja może wejść
@@ -873,16 +876,16 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
                 except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
                     logger.warning("nowelizacja %s blad=%s", ent["id"], type(e).__name__)
             if _segmenty[kl] is not None:
-                poz["jeden_termin"] = _bez_odroczen.get(ent["id"], False)
+                poz["przeczytana"], poz["jeden_termin"] = True, _bez_odroczen.get(ent["id"], False)
                 seg, cytaty = _segmenty[kl]
                 poz["wymienia"] = _wymienia(seg, art) or bool(
                     rozdzial and re.search(rf'(?i)rozdzia\w*\s+{re.escape(rozdzial)}(?![\d\w])', seg))
                 poz["nowe_brzmienie"] = _nowe_brzmienie(seg, art)
                 poz["uchyla"] = _uchyla(seg, art, rozdzial)
                 poz["calosciowa"] = "@CALA_USTAWA@" in seg or _calosciowa(seg) or _cala_jednostka(seg, struktura)
-                if not poz["wymienia"] and (_wymienia(cytaty, art) or _calosciowa(cytaty)
-                                            or _cala_jednostka(cytaty, struktura)):
-                    poz["wymienia"] = None    # zmiana innej nowelizacji: możliwa, termin nieznany
+                if _wymienia(cytaty, art) or _calosciowa(cytaty) or _cala_jednostka(cytaty, struktura):
+                    # zmiana innej nowelizacji: możliwa, termin nieznany (także obok zmiany bezpośredniej)
+                    poz["wymienia"] = poz["wymienia"] or None
                     poz["jeden_termin"] = False
         if d is None:
             bez_daty.append(poz)
@@ -1220,10 +1223,10 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     # na 1.01.2010 — t.j. w ELI są dopiero z Dz.U. 2014).
     if (nast and stan_n == "ok" and (po_dniu or baza is None) and not any(_dotyka(p) for p in po_dniu)
             and not any(_dotyka(p) and not p["jeden_termin"] for p in niedawne)
-            and not any(p["wymienia"] and not p["jeden_termin"] for p in do_dnia)):
+            and not any(_dotyka(p) and p["przeczytana"] and not p["jeden_termin"] for p in do_dnia)):
         return wynik(f"ustalone z treści nowelizacji (nie potwierdzone) — kolejny tekst to {_zrodlo(nast)}, a w żadnej "
                      f"z nowelizacji, które wg wykazu ELI weszły w życie po tym dniu ({len(po_dniu)}), nie rozpoznano zmiany {ref}; w nowelizacjach "
-                     f"z 3 lat przed nim ({len(niedawne)}) nie rozpoznano przepisu, który zmieniłby go później; starszych nie sprawdzano. Rozpoznanie jest heurystyczne, a "
+                     f"z ok. 3 lat przed nim ({len(niedawne)}) nie rozpoznano przepisu, który zmieniłby go później; starszych nie sprawdzano. Rozpoznanie jest heurystyczne, a "
                      "pisownia (np. „nie” łącznie albo rozdzielnie) może różnić się od ówczesnego druku.",
                      "ustalone_z_kolejnego_tj_i_nowelizacji", nast, stan_n, tekst_n, wokol_dnia=True)
     if baza is None:

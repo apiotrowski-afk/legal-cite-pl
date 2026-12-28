@@ -1325,7 +1325,10 @@ def _bez_obcych_akapitow(html: str) -> str:
     def zamien(m: re.Match) -> str:
         def tekst(h: str) -> str:
             return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', h))).strip()
+        # przypis stoi po oznaczeniu jednostki; przy odnośniku przed treścią nic nie odcinamy
         bez_przypisu = re.sub(r'<A\b[^>]*gloss-link.*', '', m.group(1), flags=re.IGNORECASE | re.DOTALL)
+        if not tekst(bez_przypisu):
+            bez_przypisu = m.group(1)
         # nagłówek jest pogrubiony w całości; zdanie z pogrubionym słowem zostaje
         niepogrubione = tekst(re.sub(r'<B\b[^>]*>.*?</B>', ' ', bez_przypisu, flags=re.IGNORECASE | re.DOTALL))
         naglowek = not niepogrubione or _NAGLOWEK_JEDNOSTKI_RE.match(tekst(bez_przypisu))
