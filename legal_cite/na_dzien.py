@@ -597,10 +597,11 @@ async def _tekst_nowelizacji(c: httpx.AsyncClient, ident: str) -> str | None:
     pdf_tj.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     pdf = pdf_tj.CACHE_DIR / f"nowelizacja_{ident.replace('/', '_')}.pdf"
     if not pdf.exists():
-        r = await c.get(f"{BASE}/{ident}/text.pdf")
-        if r.status_code != 200 or not r.content.startswith(b"%PDF"):
+        try:
+            tresc = await pdf_tj.pobierz_pdf(c, f"{BASE}/{ident}/text.pdf")
+        except (httpx.HTTPStatusError, pdf_tj.NiePDF):
             return None
-        pdf.write_bytes(r.content)
+        pdf.write_bytes(tresc)
     return await asyncio.to_thread(_warstwa_z_indeksami, pdf)
 
 

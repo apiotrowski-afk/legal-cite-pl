@@ -1172,6 +1172,33 @@ def _warstwa(pdf_path: pathlib.Path, txt_path: pathlib.Path) -> str | None:
     return _czytaj_utf8(txt_path)
 
 
+class NiePDF(httpx.HTTPError):
+    """Odpowiedź bez błędu HTTP, która nie jest całym plikiem PDF (strona błędu, 206 z fragmentem). Należy do błędów HTTP,
+    żeby każdy wywołujący obsłużył ją tak samo jak 404 czy przerwane połączenie."""
+
+
+_PRZERWY_PDF = (1, 3)    # sekundy przed drugą i trzecią próbą
+
+
+async def pobierz_pdf(c: httpx.AsyncClient, url: str) -> bytes:
+    """Treść PDF z ELI. Po niepowodzeniu ponawia próbę dwa razy, także po 404: ELI zwraca je czasem chwilowo
+    dla istniejącego pliku. Gdy zawiodą wszystkie próby, zgłasza ostatni błąd. Limit czasu pierwszej próby
+    ustala klient, każdej następnej — 20 s."""
+    for przerwa in (*_PRZERWY_PDF, None):
+        try:
+            r = await (c.get(url) if przerwa == _PRZERWY_PDF[0] else c.get(url, timeout=20))
+            r.raise_for_status()
+            if r.status_code != 200 or not r.content.startswith(b"%PDF"):
+                raise NiePDF(f"{url}: odpowiedź API nie jest całym plikiem PDF")
+            return r.content
+        except httpx.HTTPError as e:
+            if przerwa is None:
+                raise
+            logger.warning("pobranie pdf %s blad=%s — ponawiam za %d s", url.removeprefix(BASE), type(e).__name__, przerwa)
+        await asyncio.sleep(przerwa)
+    raise AssertionError("nieosiągalne")
+
+
 async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = None) -> OdczytPDF:
     """Pobiera PDF tekstu jednolitego ident (np. DU/2026/1245), konwertuje go
     (w wątku, bo trwa to do ponad minuty) i przygotowuje dane do kontroli.
@@ -1201,11 +1228,7 @@ async def odczyt(ident: str, meta_tj: dict | None = None, plik_u: str | None = N
             if meta_tj is None:
                 meta_tj = (await c.get(f"{BASE}/{ident}")).json()
             if not pdf_path.exists() or pdf_path.stat().st_size == 0:
-                resp = await c.get(url_pdf)
-                resp.raise_for_status()
-                if not resp.content.startswith(b"%PDF"):
-                    raise RuntimeError(f"{ident}: odpowiedź API nie jest plikiem PDF")
-                pdf_path.write_bytes(resp.content)
+                pdf_path.write_bytes(await pobierz_pdf(c, url_pdf))
         sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         wersja = wersja_konwertera()
         stempel = hashlib.sha256((sha + wersja).encode()).hexdigest()[:16]
