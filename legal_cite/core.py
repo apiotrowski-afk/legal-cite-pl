@@ -235,8 +235,7 @@ def _art_regex(raw_art: str) -> str:
     return baza + rf'\s+{m.group(3)}' + (rf'\s*{m.group(4)}' if m.group(4) else '')
 
 
-def _strip_html(raw_html: str, indeksy: bool = False) -> str:
-    """Tekst bez znaczników. indeksy=True: znaki z <sup> („§ 1<sup>1</sup>.”) zostają oznaczone (`_ZNAK_IDX`)."""
+def _strip_html(raw_html: str) -> str:
     # 1) usuń <script>/<style> WRAZ z treścią — api.sejm.gov.pl wstrzykuje strukturę
     #    aktu jako JSON w <script>, inaczej kradłby dopasowanie nagłówka „Art. N.".
     raw_html = re.sub(r'<(script|style)\b[^>]*>.*?</\1>', ' ', raw_html,
@@ -251,16 +250,14 @@ def _strip_html(raw_html: str, indeksy: bool = False) -> str:
     # 2) strip tagów → 3) DEKODUJ encje (kluczowe: nagłówki to „Art.&nbsp;45." —
     #    &nbsp; to twarda spacja \xa0; po unescape regex „Art.\s*N." łapie) →
     # 4) zwiń białe znaki (w tym \xa0) do zwykłej spacji.
-    if indeksy:
-        raw_html = _IDX_HTML_RE.sub(lambda m: "".join(chr(_ZNAK_IDX + ord(z)) for z in m.group(1)), raw_html)
     text = re.sub(r'<[^>]+>', ' ', raw_html)
     text = _html.unescape(text)
     return re.sub(r'\s+', ' ', text).strip()
 
 
-# Numer w indeksie górnym: „22<sup>1</sup>”, „479<sup>30a</sup>”, „505<sup>1</sup><sup>a</sup>”, także „dm<sup>3</sup>”.
-# Odnośniki przypisów („<sup>1)</sup>”) tu nie pasują.
-_IDX_HTML_RE = re.compile(r'<sup\b[^>]*>\s*(\d+[a-z]*|(?<=</sup><sup>)[a-z]{1,2})\s*</sup>', re.IGNORECASE)
+_IDX_HTML_RE = re.compile(r'<sup\b[^>]*>([^<]{1,20})</sup>', re.IGNORECASE)
+# litera indeksu w osobnym znaczniku: „505<sup>1</sup><sup>a</sup>”
+_IDX_LITERA_RE = re.compile(r'(\d)\s*</sup>\s*<sup\b[^>]*>\s*(?=(?:[a-z]{1,2}|&#\w+;)\s*</sup>)', re.IGNORECASE)
 _ZNAK_IDX = 0xE000      # znak z indeksu = kod znaku przesunięty do obszaru prywatnego Unicode
 _NA_INDEKS = dict(zip(string.digits + "abcdefghijklmnoprstuvwxyz", "⁰¹²³⁴⁵⁶⁷⁸⁹ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"))
 
@@ -269,8 +266,19 @@ def _czy_idx(znak: str) -> bool:
     return _ZNAK_IDX <= ord(znak) < _ZNAK_IDX + 128
 
 
+def _strip_z_indeksami(raw_html: str) -> str:
+    """`_strip_html`, w którym znaki numeru z <sup> są oznaczone (`_ZNAK_IDX`): „22<sup>1</sup>”, „479<sup>30a</sup>”,
+    „dm<sup>3</sup>”. Odnośniki przypisów („<sup>1)</sup>”) to nie numery."""
+    def oznacz(m: re.Match) -> str:
+        numer = _html.unescape(m.group(1)).strip()
+        if not re.fullmatch(r'\d+[a-z]*', numer):
+            return m.group(0)
+        return "".join(chr(_ZNAK_IDX + ord(z)) for z in numer)
+    return _strip_html(_IDX_HTML_RE.sub(oznacz, _IDX_LITERA_RE.sub(r'\1', raw_html)))
+
+
 def _pokaz_indeksy(tekst: str, wzor: str) -> str:
-    """„§ 1 1 .” → „§ 1¹.” (#16). wzor: ten sam artykuł z `_strip_html(…, indeksy=True)`. Porównanie pomija odstępy,
+    """„§ 1 1 .” → „§ 1¹.” (#16). wzor: ten sam artykuł z `_strip_z_indeksami`. Porównanie pomija odstępy,
     bo tekst bywa już po poprawce sklejek; poza indeksami tekst się nie zmienia. Gdy wycinek pasuje do wzoru
     w kilku miejscach o różnych indeksach albo nigdzie, zostaje bez zmian."""
     znaki = [(z, i) for i, z in enumerate(wzor) if not z.isspace()]
@@ -1327,7 +1335,7 @@ _przyszle_jedn: dict[tuple, tuple] = {}
 # (klucz aktu, numer artykułu, które wystąpienie) → uwagi o wyborze brzmienia
 # podjednostek; wartość NIEJEDNOZNACZNE = nie da się ustalić, które obowiązuje
 _uwagi_jedn: dict[tuple, list[str]] = {}
-_indeksy_jedn: dict[tuple, str] = {}    # (klucz tekstu, artykuł bez odstępów) → artykuł z oznaczonymi indeksami
+_indeksy_jedn: dict[tuple, str] = {}    # (klucz tekstu, pozycja w _jednostki_html) → artykuł z oznaczonymi indeksami
 _odnosniki_jedn: dict[tuple, list[str]] = {}    # numery przypisów w podanym brzmieniu artykułu
 _wybrane_jedn: dict[tuple, int] = {}            # które z wydrukowanych brzmień podano
 NIEJEDNOZNACZNE = "NIEJEDNOZNACZNE"
@@ -1550,9 +1558,10 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
                     _data_wejscia(mapa, odn.group(1)) if odn else None))
         if wklejony:
             out.append((wklejony.group(1).lower(), _strip_html(fragment[wklejony.start():]), None))
-        for czesc in (tekst, fragment[wklejony.start():] if wklejony else ""):
+        # pod numerem pozycji: „Art. 2¹. (uchylony)” i „Art. 21. (uchylony)” to bez odstępów te same znaki
+        for nr, czesc in enumerate((fragment[wklejony.start():], tekst) if wklejony else (tekst,), 1):
             if _IDX_HTML_RE.search(czesc):
-                _indeksy_jedn[(key, re.sub(r'\s+', '', _strip_html(czesc)))] = _strip_html(czesc, indeksy=True)
+                _indeksy_jedn[(key, len(out) - nr)] = _strip_z_indeksami(czesc)
     out = _napraw_zlepki(key, out)
     out = _napraw_sklejki_html(key, out)
     _jedn_cache[key], _jedn_dzien[key] = out, dzis
@@ -1673,14 +1682,14 @@ def _z_indeksami(key: str, raw_html: str | None, art: str, tekst: str) -> str:
         return tekst
     klucz = _kanon_art(art)
     tresc, przerwa, dopiski = tekst.partition("\n\n")
-    jednostki = [re.sub(r'\s+', '', t) for n, t, _ in _jednostki_html(key, raw_html) if n == klucz]
+    zbity = re.sub(r'\s+', '', tresc)
+    jednostki = [(i, t) for i, (n, t, _) in enumerate(_jednostki_html(key, raw_html)) if n == klucz]
     # artykuł bez własnego znacznika w źródle: wzorem jest cały akt
-    wzory = [_indeksy_jedn.get((key, t)) for t in jednostki] if jednostki else [_strip_html(raw_html, indeksy=True)]
-    for wzor in filter(None, wzory):
-        nowa = _pokaz_indeksy(tresc, wzor)
-        if nowa != tresc:
-            return nowa + przerwa + dopiski
-    return tekst
+    wzory = ([_indeksy_jedn.get((key, i), "") for i, t in jednostki if zbity in re.sub(r'\s+', '', t)] if jednostki
+             else [_strip_z_indeksami(raw_html)])
+    # kilka brzmień z tym samym wycinkiem („art. 2¹” i „art. 21”): indeksy tylko wtedy, gdy wszystkie dają to samo
+    wyniki = {_pokaz_indeksy(tresc, wzor) for wzor in wzory}
+    return wyniki.pop() + przerwa + dopiski if len(wyniki) == 1 else tekst
 
 
 def extract_pl_article_html(key: str, raw_html: str, art: str,
