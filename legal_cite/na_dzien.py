@@ -933,6 +933,73 @@ def _zakres_wyroku(tekst: str, data_ustawy: str) -> str:
     return czysty + (" @CALA_USTAWA@" if cala else "")
 
 
+_koncowe_nowel: dict[tuple[str, str], tuple[dict | None, list[str | None]]] = {}
+# (nowelizacja, akt) → przepis końcowy nowelizacji i numery jej artykułów, które zmieniają ten akt
+
+
+def _artykuly_zmieniajace(tekst: str, segment: str) -> list[str | None]:
+    """Numery artykułów nowelizacji, od których zaczynają się przepisy zmieniające ustawę („Art. 4. W ustawie
+    z dnia …”); None, gdy numeru nie ma tuż przed nimi."""
+    plaski, out = _tekst_plaski(tekst), []
+    for wiersz in segment.split("\n"):
+        i = plaski.find(wiersz) if wiersz.startswith("W ustawie") else -1
+        m = re.search(r'\bArt\.\s*(\d+[a-z]*)\s*\.\s*(?:1\.\s*)?$', plaski[max(0, i - 40):i]) if i > 0 else None
+        out.append(m[1] if m else None)
+    return out
+
+
+def _punkty_uchylenia(segment: str, art: str, rozdzial: str | None) -> set[int] | None:
+    """Punkty przepisu zmieniającego, które uchylają artykuł albo jego rozdział; None, gdy któregoś nie rozpoznano."""
+    out = set()
+    for czesc in re.split(r'(?<![\w.])(?=\d+[a-z]*\)\s)', segment):
+        if _uchyla(czesc, art, rozdzial):
+            m = re.match(r'(\d+)[a-z]*\)\s', czesc)
+            if not m:
+                return None
+            out.add(int(m[1]))
+    return out or None
+
+
+def _uchylenie_najpozniej(koncowy: dict | None, artykuly: list[str | None], punkty: set[int] | None,
+                          wejscie: _dt.date | None, ogloszenie: _dt.date | None) -> _dt.date | None:
+    """Najpóźniejszy dzień, w którym mogło wejść w życie uchylenie; None, gdy nie da się go ustalić.
+    Wykaz ELI ma jedną datę na całą nowelizację: Dz.U. 2023 poz. 240 stoi w nim z datą 21.02.2023, a przepisy
+    o telepracy (rozdział IIb k.p., art. 1 pkt 2) uchyliła dopiero po upływie 2 miesięcy od ogłoszenia."""
+    if not koncowy or not wejscie or not artykuly or None in artykuly:
+        return None
+    zdanie, *wyjatki = re.split(r'(?i)wyjątk\w*', koncowy["terminy"], maxsplit=1)
+    # odroczenie zapisane inaczej niż „z wyjątkiem” albo dla całej jednostki aktu („działu III”, „części czwartej”)
+    if (re.search(r'(?i)\bz tym|przy czym|zastrzeż|\bart\.|(?:wchodz|wejd)\w+ w życie', zdanie)
+            or re.search(r'(?i)\b(?:dział(?:u|ów|em|y)?|tytuł(?:u|ów|em)?|częś\w+|ksi[ęą]g\w*|przepis\w*)\s', " ".join(wyjatki))):
+        return None
+    czlony = re.split(r'(?i)(\b(?:wchodz|wejd)\w+ w życie)', wyjatki[0] if wyjatki else "")
+    terminy, artykul = [wejscie], None
+    for nr_czlonu in range(0, len(czlony), 2):
+        # człon zaczyna się od terminu poprzedniego wyjątku; dalszy „pkt 2, który…” dziedziczy po nim artykuł
+        czego = czlony[nr_czlonu]
+        if nr_czlonu:
+            czego = (re.split(r'[,;]|\boraz\b|\bi\s+(?=art\.|pkt)', czego, maxsplit=1) + [""])[1]
+        przed_pkt, *reszta = re.split(r'\bpkt\b|\blit\.', czego, maxsplit=1)
+        if artykul and reszta and "art." not in przed_pkt:
+            czego = f"art. {artykul} {czego}"
+        artykul = (re.findall(r'\bart\.\s*(\d+[a-z]*)', re.sub(r'(?i)w zakresie.*', '', czego)) or [artykul])[-1]
+        for nr in artykuly:
+            if not _wymienia(czego, nr):
+                continue
+            # Liczba po „pkt”, która nie jest numerem artykułu, ustępu ani paragrafu, może być punktem (także punktem
+            # następnego artykułu z wyliczenia): zostaje więc za dużo wyjątków, nie za mało.
+            m = re.search(rf'(?i)\bart\.\s*{nr}(?!\w)\s*pkt\b(.*)', czego)
+            if m and punkty is not None and len(re.findall(rf'(?i)\bart\.\s*{nr}(?!\w)', czego)) == 1:
+                zakresy = [(int(a), int(b or a)) for a, b in re.findall(
+                    r'(\d+)[a-z]*(?:\s*[-–]\s*(\d+))?', re.sub(r'(?:art\.|ust\.|§)\s*\d+\S*', ' ', m[1]))]
+                if not any(a <= p <= b for a, b in zakresy for p in punkty):
+                    continue
+            if nr_czlonu + 2 >= len(czlony) or re.search(r'(?i)z dniem|po upływie', czego):
+                return None     # wyjątek bez „wchodzi w życie” albo z drugim terminem w środku („pkt 2 – z dniem …”)
+            terminy.append(_termin(czlony[nr_czlonu + 2], ogloszenie))
+    return None if None in terminy else max(terminy)
+
+
 _MAKS_OKRES = 20     # ile nowelizacji między tekstami jednolitymi czytamy w całości
 _MAKS_WOKOL_DNIA = 40   # a gdy jest ich więcej — ile po wskazanym dniu i niedawnych (k.c. na 1.01.2010: 20)
 # Nowelizacja sprzed dnia mogła mieć przepis, który wszedł w życie po nim (wykaz ELI podaje jedną datę).
@@ -970,7 +1037,7 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
         sprawdzaj = ent["id"] in czytane
         poz = {"id": ent["id"], "data": d, "wymienia": None, "nowe_brzmienie": None, "uchyla": False,
                "calosciowa": False, "wejscie_aktu": None, "ogloszenie": None, "jeden_termin": False,
-               "przeczytana": False}
+               "przeczytana": False, "uchyla_najpozniej": None}
         m = None    # po błędzie pobrania nie mogą zostać metadane poprzedniej nowelizacji
         if sprawdzaj or ogloszone_do or d is None:
             # data z wykazu dotyczy zmian TEJ ustawy; cała nowelizacja może wejść
@@ -1001,6 +1068,8 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
                         wyrok = re.match(r'(?:Wyrok|Orzeczenie|Postanowienie) Trybunału Konst', (m or {}).get("title") or "")
                         _segmenty[kl] = ((_zakres_wyroku(tekst, data_ustawy.group(1)), "") if wyrok else
                                          _segmenty_ustawy(tekst, data_ustawy.group(1), temat))
+                        if _segmenty[kl] and "uchyla" in _segmenty[kl][0]:
+                            _koncowe_nowel[kl] = _przepis_koncowy(tekst), _artykuly_zmieniajace(tekst, _segmenty[kl][0])
                 except (httpx.HTTPError, OSError, subprocess.SubprocessError, ValueError) as e:
                     logger.warning("nowelizacja %s blad=%s", ent["id"], type(e).__name__)
             if _segmenty[kl] is not None:
@@ -1010,6 +1079,15 @@ async def _nowelizacje(c: httpx.AsyncClient, meta: dict, od: _dt.date, do: _dt.d
                     rozdzial and re.search(rf'(?i)rozdzia\w*\s+{re.escape(rozdzial)}(?![\d\w])', seg))
                 poz["nowe_brzmienie"] = _nowe_brzmienie(seg, art)
                 poz["uchyla"] = _uchyla(seg, art, rozdzial)
+                if poz["uchyla"] and m and not poz["jeden_termin"]:
+                    koncowy, artykuly = _koncowe_nowel.get(kl, (None, []))
+                    termin = _uchylenie_najpozniej(koncowy, artykuly, _punkty_uchylenia(seg, art, rozdzial),
+                                                   poz["wejscie_aktu"], _data(m.get("promulgation")))
+                    # przepis końcowy też bywa zmieniany: uchylenie art. 55 i 57 ustawy o KRS (Dz.U. 2018 poz. 398)
+                    # przesunięto z 1.02.2019 na 1.12.2020
+                    if termin and (not koncowy["artykul"] or await _zmiany_przepisu_koncowego(c, m, koncowy["artykul"], termin)):
+                        termin = None
+                    poz["uchyla_najpozniej"] = termin
                 poz["calosciowa"] = "@CALA_USTAWA@" in seg or _calosciowa(seg) or _cala_jednostka(seg, struktura)
                 if _wymienia(cytaty, art) or _calosciowa(cytaty) or _cala_jednostka(cytaty, struktura):
                     # zmiana innej nowelizacji: możliwa, termin nieznany (także obok zmiany bezpośredniej)
@@ -1056,6 +1134,9 @@ def _sama_tresc(s: str | None) -> str:
     i bez adnotacji narzędzia o naprawionym numerze i o dopisanym odstępie."""
     return re.sub(r'\n\n⚠ (?:Źródło drukuje numer|HTML z ELI ma tu sklejone)[^\n]*', '',
                   re.sub(r'^\s*Art\.\s*\S+?\s*\.', '', s or ""))
+
+
+_UCHYLONY_RE = re.compile(r'(?i)\W*\(\s*uchylon[ya]\s*\)(?:\s*⚠.*)?\s*', re.S)
 
 
 def _pisownia_w_kolejnym(a: str, b: str, nast: dict) -> str:
@@ -1411,6 +1492,8 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
             wyprzedzone = [p for p in wyprzedzone if p["ogloszenie"] and _dotyka(p)]
             zapowiedzi = wyprzedzone
     zapowiedziane_uchylenie = next((p for p in zapowiedzi if p["uchyla"]), None)
+    termin_zapowiedzi = bool(zapowiedziane_uchylenie and (
+        zapowiedziane_uchylenie["jeden_termin"] or zapowiedziane_uchylenie["uchyla_najpozniej"] == zapowiedziane_uchylenie["data"]))
     do_dnia = [p for p in lista if p["data"] <= dzien]
     po_dniu = [p for p in lista if p["data"] > dzien] + wyprzedzone
     niedawne = [p for p in do_dnia if p["data"] > dzien - _ODROCZENIE]
@@ -1511,9 +1594,11 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                 + (f"\n\nOgłoszone zmiany wchodzące w życie po {max(okno_do, dzien):%d.%m.%Y}:\n"
                    f"{_opis_nowelizacji(zapowiedzi, art, rozdzial)}" if zapowiedzi else "")
                 + (f"\n\n⚠ {_adres(zapowiedziane_uchylenie['id'])} uchyla {ref} z dniem "
-                   f"{zapowiedziane_uchylenie['data']:%d.%m.%Y}." if zapowiedziane_uchylenie else "")
+                   f"{zapowiedziane_uchylenie['data']:%d.%m.%Y}"
+                   + ("." if termin_zapowiedzi else " (data nowelizacji w wykazie ELI; uchylenie może mieć inny termin).")
+                   if zapowiedziane_uchylenie else "")
                 + f"\n\n[dla modelu] na_dzien={dzien.isoformat()}; ustalenie={kod}; "
-                + (f"uchylenie_od={zapowiedziane_uchylenie['data'].isoformat()}; " if zapowiedziane_uchylenie else "")
+                + (f"uchylenie_od={zapowiedziane_uchylenie['data'].isoformat()}; " if termin_zapowiedzi else "")
                 # bez brzmienia nie ma czego cytować: gotowy cytat przy art. 9999 k.c. wyglądał jak potwierdzenie
                 + (f"nie_cytuj=tak (ten tekst nie daje brzmienia {ref} na ten dzień)" if stan != "ok" else
                    f"cytuj_jako=„{ref} {nazwa} w brzmieniu sprzed uchylenia, {_zrodlo(wpis)}” "
@@ -1565,10 +1650,27 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
                       or any(_dotyka(p) for p in do_dnia
                              if p is not uchylenie and p["data"] >= uchylenie["data"])):
         uchylenie = None
+    if baza and uchylenie and not uchylenie["jeden_termin"]:
+        # Data z przypisu kolejnego tekstu jest pewniejsza niż przepis końcowy. Samo „(uchylony)” w tekście sprzed tego
+        # dnia nie wystarcza: k.s.h. (Dz.U. 2019 poz. 1798) drukowano z uchyleniami, które dopiero miały wejść w życie.
+        najpozniej = uchylenie["uchyla_najpozniej"]
+        if (z_przypisow and None not in z_przypisow
+                and (max(z_przypisow) > dzien or _UCHYLONY_RE.fullmatch(_sama_tresc(tekst_n)))):
+            najpozniej = max(z_przypisow)
+        if najpozniej is None or najpozniej > dzien:
+            return wynik(f"nieustalone — {_adres(uchylenie['id'])} uchyla {ref}"
+                         + (f" (uchyla rozdział {rozdzial})" if rozdzial else "")
+                         + f". Wykaz ELI podaje dla tej nowelizacji datę {uchylenie['data']:%d.%m.%Y}, ale nie potwierdzono, że "
+                         "obejmuje ona także to uchylenie"
+                         + (f": mogło wejść w życie dopiero {najpozniej:%d.%m.%Y}" if najpozniej else "")
+                         + ". Poniżej brzmienie z tekstu przed tym dniem; sprawdź przepis końcowy nowelizacji.",
+                         "nieustalone", baza, stan_b, tekst_b)
+        uchylenie = {**uchylenie, "uchyla_najpozniej": najpozniej}
     if baza and uchylenie:
         return wynik(f"ustalone z treści nowelizacji — {_adres(uchylenie['id'])}, która weszła w życie "
                      f"{uchylenie['data']:%d.%m.%Y}, uchyla {ref}"
                      + (f" (uchyla rozdział {rozdzial})" if rozdzial else "")
+                     + ("" if uchylenie["jeden_termin"] else f" najpóźniej z dniem {uchylenie['uchyla_najpozniej']:%d.%m.%Y}")
                      + f", więc w dniu {dzien:%d.%m.%Y} artykuł nie obowiązuje. Poniżej brzmienie sprzed "
                      "uchylenia.", "ustalone_uchylony", baza, stan_b, tekst_b)
 
