@@ -1429,8 +1429,18 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
     # mogły zmienić tylko kolejny tekst jednolity, więc podważają ustalenie oparte na nim.
     bez_daty_dotyka = [p for p in bez_daty if _dotyka(p)]
 
+    def _do_pokazania(wpis: dict, tekst: str | None) -> str:
+        """Treść z indeksami górnymi ze źródła („§ 1¹.”); porównania brzmień działają na tekście bez nich."""
+        if not tekst or not wpis["html"]:
+            return tekst or ""
+        token = core._NA_DZIEN.set(dzien)
+        try:
+            return core._z_indeksami(f"{core._klucz_pl(info)}@{wpis['id']}@{dzien}", _html_tj.get(wpis["id"]), art, tekst)
+        finally:
+            core._NA_DZIEN.reset(token)
+
     def _drugie_brzmienie(ktory: str, wpis: dict, stan: str, tekst: str | None) -> str:
-        tresc = {"ok": tekst, "brak": f"(w tym tekście nie ma {ref})",
+        tresc = {"ok": _do_pokazania(wpis, tekst) if stan == "ok" else None, "brak": f"(w tym tekście nie ma {ref})",
                  "nie_obowiazuje": "(artykuł wydrukowany z wyprzedzeniem)"}.get(stan, f"({tekst})")
         return f"\n\nBrzmienie w {ktory} tekście ({_zrodlo(wpis)}):\n{tresc}"
 
@@ -1485,7 +1495,7 @@ async def verify_article_na_dzien(citation: str, na_dzien: str) -> str:
         elif stan == "niejednoznaczne":
             tresc = f"Tekst drukuje kilka brzmień i z odnośników nie da się ustalić, które obowiązywało ({tekst})."
         else:
-            tresc = tekst or ""
+            tresc = _do_pokazania(wpis, tekst)
         znak = "📜" if wpis["html"] else "📄"
         nowele = _opis_nowelizacji(niedawne + [p for p in lista if p["data"] > dzien] if wokol_dnia else lista,
                                    art, rozdzial)

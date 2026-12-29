@@ -14,6 +14,7 @@ import datetime as _dt
 import html as _html
 from html.parser import HTMLParser as _HTMLParser
 import re
+import string
 import time
 from urllib.parse import quote as _quote
 
@@ -234,7 +235,8 @@ def _art_regex(raw_art: str) -> str:
     return baza + rf'\s+{m.group(3)}' + (rf'\s*{m.group(4)}' if m.group(4) else '')
 
 
-def _strip_html(raw_html: str) -> str:
+def _strip_html(raw_html: str, indeksy: bool = False) -> str:
+    """Tekst bez znaczników. indeksy=True: znaki z <sup> („§ 1<sup>1</sup>.”) zostają oznaczone (`_ZNAK_IDX`)."""
     # 1) usuń <script>/<style> WRAZ z treścią — api.sejm.gov.pl wstrzykuje strukturę
     #    aktu jako JSON w <script>, inaczej kradłby dopasowanie nagłówka „Art. N.".
     raw_html = re.sub(r'<(script|style)\b[^>]*>.*?</\1>', ' ', raw_html,
@@ -249,9 +251,66 @@ def _strip_html(raw_html: str) -> str:
     # 2) strip tagów → 3) DEKODUJ encje (kluczowe: nagłówki to „Art.&nbsp;45." —
     #    &nbsp; to twarda spacja \xa0; po unescape regex „Art.\s*N." łapie) →
     # 4) zwiń białe znaki (w tym \xa0) do zwykłej spacji.
+    if indeksy:
+        raw_html = _IDX_HTML_RE.sub(lambda m: "".join(chr(_ZNAK_IDX + ord(z)) for z in m.group(1)), raw_html)
     text = re.sub(r'<[^>]+>', ' ', raw_html)
     text = _html.unescape(text)
     return re.sub(r'\s+', ' ', text).strip()
+
+
+# Numer w indeksie górnym: „22<sup>1</sup>”, „479<sup>30a</sup>”, „505<sup>1</sup><sup>a</sup>”, także „dm<sup>3</sup>”.
+# Odnośniki przypisów („<sup>1)</sup>”) tu nie pasują.
+_IDX_HTML_RE = re.compile(r'<sup\b[^>]*>\s*(\d+[a-z]*|(?<=</sup><sup>)[a-z]{1,2})\s*</sup>', re.IGNORECASE)
+_ZNAK_IDX = 0xE000      # znak z indeksu = kod znaku przesunięty do obszaru prywatnego Unicode
+_NA_INDEKS = dict(zip(string.digits + "abcdefghijklmnoprstuvwxyz", "⁰¹²³⁴⁵⁶⁷⁸⁹ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"))
+
+
+def _czy_idx(znak: str) -> bool:
+    return _ZNAK_IDX <= ord(znak) < _ZNAK_IDX + 128
+
+
+def _pokaz_indeksy(tekst: str, wzor: str) -> str:
+    """„§ 1 1 .” → „§ 1¹.” (#16). wzor: ten sam artykuł z `_strip_html(…, indeksy=True)`. Porównanie pomija odstępy,
+    bo tekst bywa już po poprawce sklejek; poza indeksami tekst się nie zmienia. Gdy wycinek pasuje do wzoru
+    w kilku miejscach o różnych indeksach albo nigdzie, zostaje bez zmian."""
+    znaki = [(z, i) for i, z in enumerate(wzor) if not z.isspace()]
+    goly = "".join(chr(ord(z) - _ZNAK_IDX) if _czy_idx(z) else z for z, _ in znaki)
+    szukany = re.sub(r'\s+', '', tekst)
+    if not szukany:
+        return tekst
+    miejsca, od = [], goly.find(szukany)
+    while od >= 0:
+        miejsca.append(od)
+        od = goly.find(szukany, od + 1)
+    maski = {tuple(_czy_idx(z) for z, _ in znaki[m:m + len(szukany)]) for m in miejsca}
+    if len(maski) != 1 or True not in (maska := maski.pop()):
+        return tekst
+    out: list[str] = []
+    poz, i = miejsca[0], 0      # i: numer znaku tekstu bez odstępów
+    j = 0
+    while j < len(tekst):
+        if tekst[j].isspace() or not maska[i]:
+            i += not tekst[j].isspace()
+            out.append(tekst[j])
+            j += 1
+            continue
+        kon = i
+        while kon < len(maska) and maska[kon] and (kon == i or znaki[poz + kon][1] == znaki[poz + kon - 1][1] + 1):
+            kon += 1
+        numer = "".join(szukany[i:kon])
+        gdzie = znaki[poz + i][1]
+        przed = "".join(out).rstrip()
+        if przed and (przed[-1].isdigit() or not wzor[gdzie - 1].isspace()):
+            out = [przed]
+        out.append("".join(_NA_INDEKS[z] for z in numer) if all(z in _NA_INDEKS for z in numer) else f"[{numer}]")
+        while i < kon:
+            i += not tekst[j].isspace()
+            j += 1
+        po = znaki[poz + kon - 1][1] + 1
+        if po < len(wzor) and wzor[po] in ".,;:)]”/-–":     # „§ 1¹wspólnikom” w źródle: odstęp zostaje
+            while j < len(tekst) and tekst[j].isspace():
+                j += 1
+    return "".join(out)
 
 
 _tj_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -521,7 +580,7 @@ def _zapomnij_jednostki(key: str) -> None:
     """Usuwa artykuły aktu i wszystko, co zapisano przy ich wyborze (uwagi, daty, numery, poprawki)."""
     _jedn_cache.pop(key, None)
     _jedn_dzien.pop(key, None)
-    for slownik in (_uwagi_jedn, _przyszle_jedn, _zlepki, _przed_poprawka, _odnosniki_jedn, _wybrane_jedn):
+    for slownik in (_uwagi_jedn, _przyszle_jedn, _zlepki, _przed_poprawka, _odnosniki_jedn, _wybrane_jedn, _indeksy_jedn):
         for k in [k for k in slownik if k[0] == key]:
             del slownik[k]
 
@@ -1268,6 +1327,7 @@ _przyszle_jedn: dict[tuple, tuple] = {}
 # (klucz aktu, numer artykułu, które wystąpienie) → uwagi o wyborze brzmienia
 # podjednostek; wartość NIEJEDNOZNACZNE = nie da się ustalić, które obowiązuje
 _uwagi_jedn: dict[tuple, list[str]] = {}
+_indeksy_jedn: dict[tuple, str] = {}    # (klucz tekstu, artykuł bez odstępów) → artykuł z oznaczonymi indeksami
 _odnosniki_jedn: dict[tuple, list[str]] = {}    # numery przypisów w podanym brzmieniu artykułu
 _wybrane_jedn: dict[tuple, int] = {}            # które z wydrukowanych brzmień podano
 NIEJEDNOZNACZNE = "NIEJEDNOZNACZNE"
@@ -1490,6 +1550,9 @@ def _jednostki_html(key: str, raw_html: str) -> list[tuple[str, str, _dt.date | 
                     _data_wejscia(mapa, odn.group(1)) if odn else None))
         if wklejony:
             out.append((wklejony.group(1).lower(), _strip_html(fragment[wklejony.start():]), None))
+        for czesc in (tekst, fragment[wklejony.start():] if wklejony else ""):
+            if _IDX_HTML_RE.search(czesc):
+                _indeksy_jedn[(key, re.sub(r'\s+', '', _strip_html(czesc)))] = _strip_html(czesc, indeksy=True)
     out = _napraw_zlepki(key, out)
     out = _napraw_sklejki_html(key, out)
     _jedn_cache[key], _jedn_dzien[key] = out, dzis
@@ -1602,6 +1665,22 @@ def _odmowa_przyszly(info: dict, ref: str, adres: str, url_pdf: str,
     return (f"❌ {ref} {info['name']}: tekst jednolity ({adres}) drukuje tylko brzmienie, które "
             f"wejdzie w życie {data:%d.%m.%Y}, a brzmienia obowiązującego dziś w nim nie ma — "
             f"nie podaję przyszłego brzmienia jako obowiązującego.\nSprawdź w Dz.U.: {url_pdf}")
+
+
+def _z_indeksami(key: str, raw_html: str | None, art: str, tekst: str) -> str:
+    """Tekst artykułu albo ustępu do odpowiedzi, z indeksami górnymi ze źródła. Dopiski po treści bez zmian."""
+    if not raw_html:
+        return tekst
+    klucz = _kanon_art(art)
+    tresc, przerwa, dopiski = tekst.partition("\n\n")
+    jednostki = [re.sub(r'\s+', '', t) for n, t, _ in _jednostki_html(key, raw_html) if n == klucz]
+    # artykuł bez własnego znacznika w źródle: wzorem jest cały akt
+    wzory = [_indeksy_jedn.get((key, t)) for t in jednostki] if jednostki else [_strip_html(raw_html, indeksy=True)]
+    for wzor in filter(None, wzory):
+        nowa = _pokaz_indeksy(tresc, wzor)
+        if nowa != tresc:
+            return nowa + przerwa + dopiski
+    return tekst
 
 
 def extract_pl_article_html(key: str, raw_html: str, art: str,
@@ -1925,6 +2004,7 @@ async def _odpowiedz_pl(info: dict, art: str, ustep: str | None, ref: str) -> st
         klucz = _kanon_art(art)
         utrata = _uwaga_tk(_odnosniki_jedn.get((key, klucz, _wybrane_jedn.get((key, klucz), 0)), []),
                            _odnosniki(key, raw)) if raw and klucz else ""
+        result = _z_indeksami(key, raw, art, result)
         return (f"📜 **{info['name']}**, {ref}\n(źródło: api.sejm.gov.pl, tekst urzędowy HTML)"
                 f"{podstawa}\n\n{result}{utrata}"
                 + _dla_modelu_html(info, najnowszy.get("podstawa"), bool(utrata)))
@@ -2104,6 +2184,8 @@ async def _odpowiedz_pdf(info: dict, tj: list[dict], art: str, ustep: str | None
         tekst = _cut_ustep(tekst, ustep)
         if not tekst:
             return f"❌ {ref} nie znaleziony w {info['name']} ({adres}). Sprawdź numer ustępu."
+    if rel == "identyczny":     # słowa z HTML; odczyt PDF ma indeksy we własnym zapisie
+        tekst = _z_indeksami(_klucz_pl(info), _html_cache.get(_klucz_pl(info)), art, tekst)
 
     aktualnosc, akt_kod, pola_nowel = _aktualnosc_pl(zmieniajace, od.data_tj, najnowszy.get("podstawa"),
                                                      _to_oryginal(info, ident))
